@@ -1,0 +1,277 @@
+{
+  "experiment": "exp-01-scaling-bench",
+  "timestamp": "2026-12-12T17:16:42.077Z",
+  "hardware": {
+    "platform": "linux",
+    "arch": "x64",
+    "nodeVersion": "v22.23.5",
+    "cpuModel": "unknown",
+    "cpuCores": 4,
+    "totalMemGB": 4
+  },
+  "scales": [
+    {
+      "n": 100,
+      "heapDatasetMB": 0.13,
+      "heapSpatialIndexMB": -0.72,
+      "spatialRebuild": {
+        "coldMs": 0.622,
+        "medianMs": 0.421,
+        "p95Ms": 1.351,
+        "maxMs": 1.351
+      },
+      "viewport100": {
+        "coldMs": 0.376,
+        "medianMs": 0.016,
+        "p95Ms": 0.038,
+        "maxMs": 0.376,
+        "visibleCount": 18
+      },
+      "viewportMinZoom004": {
+        "coldMs": 0.057,
+        "medianMs": 0.015,
+        "p95Ms": 0.072,
+        "maxMs": 0.072,
+        "visibleCount": 100
+      },
+      "canvasTickAlphaLoop_ON": {
+        "coldMs": 0.091,
+        "medianMs": 0.021,
+        "p95Ms": 0.091,
+        "maxMs": 0.091
+      },
+      "searchEmptyQuery_ON": {
+        "coldMs": 0.409,
+        "medianMs": 0.012,
+        "p95Ms": 0.091,
+        "maxMs": 0.409
+      },
+      "searchSelective": {
+        "coldMs": 0.472,
+        "medianMs": 0.028,
+        "p95Ms": 0.119,
+        "maxMs": 0.472,
+        "hits": 0
+      },
+      "searchBroad": {
+        "coldMs": 0.392,
+        "medianMs": 0.224,
+        "p95Ms": 1.714,
+        "maxMs": 1.714,
+        "hits": 98
+      },
+      "placementTiming": {
+        "coldMs": 0.727,
+        "medianMs": 0.138,
+        "p95Ms": 0.727,
+        "maxMs": 0.727
+      },
+      "cloneReferences": {
+        "coldMs": 0.252,
+        "medianMs": 0.048,
+        "p95Ms": 0.252,
+        "maxMs": 0.252
+      },
+      "tidyArrangement": {
+        "subsetN": 100,
+        "coldMs": 1.361,
+        "medianMs": 0.479,
+        "p95Ms": 1.361,
+        "maxMs": 1.361
+      }
+    },
+    {
+      "n": 10000,
+      "heapDatasetMB": 5.83,
+      "heapSpatialIndexMB": 32.3,
+      "spatialRebuild": {
+        "coldMs": 38.149,
+        "medianMs": 33.713,
+        "p95Ms": 53.924,
+        "maxMs": 53.924
+      },
+      "viewport100": {
+        "coldMs": 0.196,
+        "medianMs": 0.018,
+        "p95Ms": 0.103,
+        "maxMs": 0.196,
+        "visibleCount": 17
+      },
+      "viewportMinZoom004": {
+        "coldMs": 9.226,
+        "medianMs": 4.507,
+        "p95Ms": 18.182,
+        "maxMs": 18.182,
+        "visibleCount": 5402
+      },
+      "canvasTickAlphaLoop_ON": {
+        "coldMs": 3.985,
+        "medianMs": 1.056,
+        "p95Ms": 3.985,
+        "maxMs": 3.985
+      },
+      "searchEmptyQuery_ON": {
+        "coldMs": 2.396,
+        "medianMs": 2.216,
+        "p95Ms": 2.782,
+        "maxMs": 2.987
+      },
+      "searchSelective": {
+        "coldMs": 20.802,
+        "medianMs": 5.227,
+        "p95Ms": 8.285,
+        "maxMs": 20.802,
+        "hits": 0
+      },
+      "searchBroad": {
+        "coldMs": 27.049,
+        "medianMs": 11.712,
+        "p95Ms": 27.049,
+        "maxMs": 27.049,
+        "hits": 9896
+      },
+      "placementTiming": {
+        "coldMs": 2.854,
+        "medianMs": 0.176,
+        "p95Ms": 2.854,
+        "maxMs": 2.854
+      },
+      "cloneReferences": {
+        "coldMs": 2.085,
+        "medianMs": 1.293,
+        "p95Ms": 2.638,
+        "maxMs": 2.638
+      },
+      "tidyArrangement": {
+        "subsetN": 10000,
+        "coldMs": 24.635,
+        "medianMs": 20.398,
+        "p95Ms": 24.635,
+        "maxMs": 24.635
+      }
+    },
+    {
+      "n": 100000,
+      "heapDatasetMB": 27.78,
+      "heapSpatialIndexMB": 149.08,
+      "spatialRebuild": {
+        "coldMs": 332.291,
+        "medianMs": 311.544,
+        "p95Ms": 332.291,
+        "maxMs": 332.291
+      },
+      "viewport100": {
+        "coldMs": 0.056,
+        "medianMs": 0.007,
+        "p95Ms": 0.057,
+        "maxMs": 0.196,
+        "visibleCount": 18
+      },
+      "viewportMinZoom004": {
+        "coldMs": 16.93,
+        "medianMs": 12.941,
+        "p95Ms": 23.669,
+        "maxMs": 23.669,
+        "visibleCount": 5781
+      },
+      "canvasTickAlphaLoop_ON": {
+        "coldMs": 41.885,
+        "medianMs": 33.598,
+        "p95Ms": 229.29,
+        "maxMs": 229.29
+      },
+      "searchEmptyQuery_ON": {
+        "coldMs": 59.266,
+        "medianMs": 46.331,
+        "p95Ms": 61.963,
+        "maxMs": 61.963
+      },
+      "searchSelective": {
+        "coldMs": 34.954,
+        "medianMs": 11.284,
+        "p95Ms": 34.954,
+        "maxMs": 34.954,
+        "hits": 25
+      },
+      "searchBroad": {
+        "coldMs": 242.099,
+        "medianMs": 177.078,
+        "p95Ms": 242.099,
+        "maxMs": 242.099,
+        "hits": 98969
+      },
+      "placementTiming": {
+        "coldMs": 20.419,
+        "medianMs": 4.273,
+        "p95Ms": 20.419,
+        "maxMs": 20.419
+      },
+      "cloneReferences": {
+        "coldMs": 76.008,
+        "medianMs": 111.727,
+        "p95Ms": 130.607,
+        "maxMs": 130.607
+      },
+      "tidyArrangement": {
+        "subsetN": 200,
+        "coldMs": 0.172,
+        "medianMs": 0.159,
+        "p95Ms": 0.273,
+        "maxMs": 0.273
+      }
+    }
+  ],
+  "exactVectorSearch": [
+    {
+      "n": 10000,
+      "dim": 384,
+      "memoryMB": 14.65,
+      "coldMs": 12.663,
+      "medianMs": 8.552,
+      "p95Ms": 15.293,
+      "maxMs": 15.293,
+      "checksum": 75600
+    },
+    {
+      "n": 10000,
+      "dim": 512,
+      "memoryMB": 19.53,
+      "coldMs": 11.75,
+      "medianMs": 11.264,
+      "p95Ms": 18.663,
+      "maxMs": 18.663,
+      "checksum": 130220
+    },
+    {
+      "n": 100000,
+      "dim": 384,
+      "memoryMB": 146.48,
+      "coldMs": 87.169,
+      "medianMs": 86.493,
+      "p95Ms": 89.695,
+      "maxMs": 89.695,
+      "checksum": 12278
+    },
+    {
+      "n": 100000,
+      "dim": 512,
+      "memoryMB": 195.31,
+      "coldMs": 107.256,
+      "medianMs": 105.997,
+      "p95Ms": 109.548,
+      "maxMs": 109.548,
+      "checksum": 259189
+    }
+  ],
+  "analytical1MProjection": {
+    "basis": "Analytical 10x linear extrapolation from measured 100,000-item benchmarks (lower bound; ignores GC pauses and V8 heap ceiling)",
+    "estimatedDatasetHeapMB": 278,
+    "estimatedSpatialIndexHeapMB": 1491,
+    "estimatedSpatialRebuildMs": 3115.4,
+    "estimatedLinearSearchBroadMs": 1770.8,
+    "estimatedCanvasAlphaLoopMs": 336,
+    "estimatedExactVector512dScanMs": 1060,
+    "estimatedExactVector512dRamMB": 1953,
+    "verdict": "In-memory JS object array + SpatialIndex + full-array history cloning CANNOT fit in a browser tab at 1M items (would exceed V8 ~2-4 GB practical tab heap). Requires SQLite/OPFS paged storage, R-tree/tile pyramids, and off-main-thread query paging."
+  }
+}

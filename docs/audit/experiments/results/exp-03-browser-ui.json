@@ -1,0 +1,476 @@
+{
+  "measuredAt": "2026-12-12T17:20:54.128Z",
+  "environment": "AI Studio Linux Container / Headless Chromium (playwright-cli)",
+  "uiAudit": {
+    "viewport": "1280x720",
+    "consoleErrors": [],
+    "consoleWarnings": [],
+    "networkRequests": [],
+    "emptyState": {
+      "bodyText": "Paste a link or drop a file\n\nSave a link or file\nLibrary\nSave\n90%\nSearch references or run a canvas command\n/",
+      "buttonCount": 11,
+      "buttons": [
+        {
+          "text": "Save a link or file",
+          "ariaLabel": null,
+          "rect": {
+            "x": 573,
+            "y": 362,
+            "w": 134,
+            "h": 32
+          }
+        },
+        {
+          "text": "Library",
+          "ariaLabel": "Workspace: Library",
+          "rect": {
+            "x": 24,
+            "y": 24,
+            "w": 121,
+            "h": 40
+          }
+        },
+        {
+          "text": "",
+          "ariaLabel": "Undo (Ctrl+Z)",
+          "rect": {
+            "x": 1118,
+            "y": 29,
+            "w": 32,
+            "h": 32
+          }
+        },
+        {
+          "text": "",
+          "ariaLabel": "Redo (Ctrl+Shift+Z)",
+          "rect": {
+            "x": 1150,
+            "y": 29,
+            "w": 32,
+            "h": 32
+          }
+        },
+        {
+          "text": "",
+          "ariaLabel": "Tidy canvas layout",
+          "rect": {
+            "x": 1187,
+            "y": 29,
+            "w": 32,
+            "h": 32
+          }
+        },
+        {
+          "text": "",
+          "ariaLabel": "Keyboard shortcuts",
+          "rect": {
+            "x": 1219,
+            "y": 29,
+            "w": 32,
+            "h": 32
+          }
+        },
+        {
+          "text": "Save",
+          "ariaLabel": "Save a reference (N)",
+          "rect": {
+            "x": 24,
+            "y": 652,
+            "w": 89,
+            "h": 44
+          }
+        },
+        {
+          "text": "",
+          "ariaLabel": "Zoom out",
+          "rect": {
+            "x": 1100,
+            "y": 658,
+            "w": 32,
+            "h": 32
+          }
+        },
+        {
+          "text": "90%",
+          "ariaLabel": "Zoom 90 percent, click to reset to 100 percent",
+          "rect": {
+            "x": 1132,
+            "y": 658,
+            "w": 50,
+            "h": 32
+          }
+        },
+        {
+          "text": "",
+          "ariaLabel": "Zoom in",
+          "rect": {
+            "x": 1182,
+            "y": 658,
+            "w": 32,
+            "h": 32
+          }
+        },
+        {
+          "text": "",
+          "ariaLabel": "Fit all references",
+          "rect": {
+            "x": 1219,
+            "y": 658,
+            "w": 32,
+            "h": 32
+          }
+        }
+      ],
+      "hScroll": false,
+      "vScroll": false
+    },
+    "savePopover": {
+      "activeTag": "INPUT",
+      "activePlaceholder": "are.na/editorial-typography",
+      "dialogRect": {
+        "x": 24,
+        "y": 442,
+        "w": 368,
+        "h": 198
+      },
+      "tabs": [],
+      "typeTabCheck": {
+        "addBtnRect": {
+          "x": 258,
+          "y": 588,
+          "w": 118,
+          "h": 36,
+          "right": 376
+        },
+        "popoverRect": {
+          "x": 24,
+          "y": 374,
+          "w": 368,
+          "h": 266,
+          "right": 392
+        },
+        "overflowsRight": false
+      }
+    },
+    "pinterestCapture": {
+      "savedCount": 1,
+      "items": [
+        {
+          "id": "ref-5fe10dc2",
+          "kind": "typography",
+          "title": "https://www.pinterest.com/pin/123456789012345678/"
+        }
+      ]
+    },
+    "inspector": {
+      "found": false,
+      "note": "Click at (420,260) did not hit an item"
+    },
+    "keyboardFocus": {
+      "tabSequence": [
+        {
+          "tag": "BUTTON",
+          "role": null,
+          "label": "Workspace: Demo Studio",
+          "outline": "rgb(242, 242, 242) solid 2px",
+          "boxShadow": "none"
+        },
+        {
+          "tag": "BUTTON",
+          "role": null,
+          "label": "Tidy canvas layout",
+          "outline": "rgb(242, 242, 242) solid 2px",
+          "boxShadow": "rgba(16, 16, 16, 0.9) 0px 0px 0px 4px"
+        },
+        {
+          "tag": "BUTTON",
+          "role": null,
+          "label": "Save a reference (N)",
+          "outline": "rgb(242, 242, 242) solid 2px",
+          "boxShadow": "none"
+        },
+        {
+          "tag": "BUTTON",
+          "role": null,
+          "label": "Zoom out",
+          "outline": "rgb(242, 242, 242) solid 2px",
+          "boxShadow": "rgba(16, 16, 16, 0.9) 0px 0px 0px 4px"
+        },
+        {
+          "tag": "INPUT",
+          "role": null,
+          "label": "Search references, #tags, kind:video, or /fit",
+          "outline": "rgb(242, 242, 242) none 3px",
+          "boxShadow": "none"
+        },
+        {
+          "tag": "BODY",
+          "role": null,
+          "label": "Demo Studio8Save63%Search refe",
+          "outline": "rgb(238, 238, 238) none 3px",
+          "boxShadow": "none"
+        },
+        {
+          "tag": "BUTTON",
+          "role": null,
+          "label": "Workspace: Demo Studio",
+          "outline": "rgb(242, 242, 242) solid 2px",
+          "boxShadow": "none"
+        },
+        {
+          "tag": "BUTTON",
+          "role": null,
+          "label": "Tidy canvas layout",
+          "outline": "rgb(242, 242, 242) solid 2px",
+          "boxShadow": "rgba(16, 16, 16, 0.9) 0px 0px 0px 4px"
+        },
+        {
+          "tag": "BUTTON",
+          "role": null,
+          "label": "Save a reference (N)",
+          "outline": "rgb(242, 242, 242) solid 2px",
+          "boxShadow": "none"
+        },
+        {
+          "tag": "BUTTON",
+          "role": null,
+          "label": "Zoom out",
+          "outline": "rgb(242, 242, 242) solid 2px",
+          "boxShadow": "rgba(16, 16, 16, 0.9) 0px 0px 0px 4px"
+        },
+        {
+          "tag": "INPUT",
+          "role": null,
+          "label": "Search references, #tags, kind:video, or /fit",
+          "outline": "rgb(242, 242, 242) none 3px",
+          "boxShadow": "none"
+        },
+        {
+          "tag": "BODY",
+          "role": null,
+          "label": "Demo Studio8Save63%Search refe",
+          "outline": "rgb(238, 238, 238) none 3px",
+          "boxShadow": "none"
+        }
+      ],
+      "afterWorkspaceMenuEscape": {
+        "activeTag": "BUTTON",
+        "activeText": "Demo Studio8"
+      }
+    },
+    "contrastSamples": [],
+    "zoom200": {
+      "viewport": {
+        "w": 640,
+        "h": 360
+      },
+      "horizontalOverflow": false,
+      "promptBarRect": {
+        "x": 41,
+        "y": 247,
+        "w": 558,
+        "h": 42
+      },
+      "saveBtnRect": {
+        "x": 16,
+        "y": 300,
+        "w": 89,
+        "h": 44
+      },
+      "zoomRect": {
+        "x": 463,
+        "y": 300,
+        "w": 161,
+        "h": 44
+      },
+      "promptOverlapsSave": false,
+      "promptOverlapsZoom": false
+    },
+    "reducedMotion": {
+      "mediaQueryActive": true,
+      "sampleTransitions": [
+        {
+          "label": "Demo Studio8",
+          "transitionDuration": "0s",
+          "animationDuration": "0s"
+        },
+        {
+          "label": "Undo (Ctrl+Z)",
+          "transitionDuration": "0s",
+          "animationDuration": "0s"
+        },
+        {
+          "label": "Redo (Ctrl+Shift+Z)",
+          "transitionDuration": "0s",
+          "animationDuration": "0s"
+        },
+        {
+          "label": "Tidy canvas layout",
+          "transitionDuration": "0s",
+          "animationDuration": "0s"
+        },
+        {
+          "label": "Keyboard shortcuts",
+          "transitionDuration": "0s",
+          "animationDuration": "0s"
+        },
+        {
+          "label": "Save",
+          "transitionDuration": "0s",
+          "animationDuration": "0s"
+        }
+      ]
+    },
+    "panPerf": {
+      "sampleCount": 24,
+      "medianMs": 16.7,
+      "p95Ms": 133.2,
+      "maxMs": 1266.6,
+      "framesOver16_7ms": 11,
+      "framesOver33_3ms": 3
+    },
+    "demo1280Layout": {
+      "promptBar": {
+        "x": 361,
+        "y": 653,
+        "w": 558,
+        "h": 42
+      },
+      "saveBtn": {
+        "x": 24,
+        "y": 652,
+        "w": 89,
+        "h": 44
+      },
+      "workspaceBtn": null,
+      "promptBarOverlapsSave": false
+    },
+    "liquidGlassRuntime": {
+      "canvasCount": 6,
+      "canvases": [
+        {
+          "w": 1280,
+          "h": 720,
+          "cssW": 1280,
+          "cssH": 720,
+          "className": "block h-full w-full"
+        },
+        {
+          "w": 191,
+          "h": 86,
+          "cssW": 191,
+          "cssH": 86,
+          "className": ""
+        },
+        {
+          "w": 159,
+          "h": 90,
+          "cssW": 159,
+          "cssH": 90,
+          "className": ""
+        },
+        {
+          "w": 105,
+          "h": 93,
+          "cssW": 105,
+          "cssH": 93,
+          "className": ""
+        },
+        {
+          "w": 177,
+          "h": 93,
+          "cssW": 177,
+          "cssH": 93,
+          "className": ""
+        },
+        {
+          "w": 576,
+          "h": 93,
+          "cssW": 576,
+          "cssH": 93,
+          "className": ""
+        }
+      ],
+      "glassNodes": 0,
+      "svgFilters": 0
+    }
+  },
+  "pinterestAndStyles": {
+    "apiCalls": [
+      {
+        "method": "POST",
+        "url": "http://localhost:3000/api/capture-url",
+        "body": "{\"url\":\"https://www.pinterest.com/pin/123456789012345678\"}"
+      },
+      {
+        "responseStatus": 200,
+        "url": "http://localhost:3000/api/capture-url",
+        "body": "{\"resolution\":\"webpage-meta\",\"finalUrl\":\"https://www.pinterest.com/pin/123456789012345678/\"}"
+      }
+    ],
+    "saved": [
+      {
+        "id": "ref-25060ea8",
+        "kind": "website",
+        "title": "123456789012345678"
+      }
+    ],
+    "styles": {
+      "body": {
+        "color": "rgb(238, 238, 238)",
+        "bg": "rgb(16, 16, 16)",
+        "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", system-ui, sans-serif",
+        "fontSize": "16px"
+      },
+      "searchInput": {
+        "color": "rgb(242, 242, 242)",
+        "bg": "rgba(0, 0, 0, 0)",
+        "fontSize": "14px"
+      },
+      "buttonCount": 10
+    }
+  },
+  "inspectorPass": {
+    "hasInspect": 1,
+    "inspectorData": {
+      "found": true,
+      "tag": "ASIDE",
+      "role": "dialog",
+      "ariaModal": null,
+      "rect": {
+        "x": 852,
+        "y": 76,
+        "w": 404,
+        "h": 562
+      },
+      "hasCloseBtn": true,
+      "activeElement": "ASIDE:Inspect Internationale Grafik Ausstellung 1962",
+      "inputs": [
+        {
+          "tag": "INPUT",
+          "aria": null,
+          "val": "Internationale Grafik Ausstellung 1962"
+        },
+        {
+          "tag": "TEXTAREA",
+          "aria": "Record why you saved this — typography, light, pacing, structure…",
+          "val": "Saved for the red circle cutting across "
+        },
+        {
+          "tag": "INPUT",
+          "aria": "Add a tag",
+          "val": ""
+        }
+      ]
+    },
+    "afterEscape": {
+      "activeTag": "BODY",
+      "activeText": "Demo Studio8Save85%Search refe",
+      "inspectorStillOpen": false
+    },
+    "shortcutsData": {
+      "found": false,
+      "textLen": 0
+    }
+  }
+}

@@ -1,0 +1,209 @@
+{
+  "experiment": "exp-02-fixtures-verify",
+  "timestamp": "2026-12-12T17:16:30.879Z",
+  "fixtureVersion": 1,
+  "totalChecks": 10,
+  "passed": 10,
+  "failed": 0,
+  "checks": [
+    {
+      "id": "01.cropRectXYWH",
+      "passed": true,
+      "expected": [
+        300,
+        100,
+        600,
+        200
+      ],
+      "computed": {
+        "computed": [
+          300,
+          100,
+          600,
+          200
+        ],
+        "back": [
+          300,
+          100,
+          600,
+          200
+        ]
+      }
+    },
+    {
+      "id": "02.wcagContrastPreRounding",
+      "passed": true,
+      "expected": {
+        "passesNormalText": false
+      },
+      "computed": {
+        "exactRatio": 4.478089,
+        "roundedOneDecimal": 4.5,
+        "passesNormal": false
+      },
+      "note": "Exact contrast 4.478089 rounds to 4.5 at 1dp — MUST evaluate >= 4.5 before display rounding."
+    },
+    {
+      "id": "02.modularTypeScale",
+      "passed": true,
+      "expected": [
+        16,
+        20,
+        25
+      ],
+      "computed": [
+        16,
+        20,
+        25
+      ]
+    },
+    {
+      "id": "02.oklabRoundTrip",
+      "passed": true,
+      "expected": "< 1e-6",
+      "computed": {
+        "maxRgbErr": 2.6128459840180085e-7
+      }
+    },
+    {
+      "id": "03.vfrSeekAndHalfOpenInterval",
+      "passed": true,
+      "expected": {
+        "expectedUs": 40000,
+        "expectedFrames": [
+          40000,
+          100000
+        ]
+      },
+      "computed": {
+        "activePts": 40000,
+        "framesInHalfOpen": [
+          40000,
+          100000
+        ]
+      },
+      "note": "At 95000us, displayed VFR frame is 40000us (not 100000us); [40000, 140000) excludes 140000us."
+    },
+    {
+      "id": "06.unanswerableEvidenceAbstention",
+      "passed": true,
+      "expected": "insufficient evidence",
+      "computed": {
+        "mentionsGroupC": false,
+        "passageCount": 2
+      }
+    },
+    {
+      "id": "07.reExportCycleTarjanSCC",
+      "passed": true,
+      "expected": [
+        [
+          "a.ts",
+          "b.ts",
+          "c.ts"
+        ]
+      ],
+      "computed": {
+        "edges": [
+          [
+            "a.ts",
+            "b.ts"
+          ],
+          [
+            "b.ts",
+            "c.ts"
+          ],
+          [
+            "c.ts",
+            "a.ts"
+          ]
+        ],
+        "sccs": [
+          [
+            "a.ts",
+            "b.ts",
+            "c.ts"
+          ]
+        ]
+      },
+      "note": "Includes `export { c as b } from \"./c\"` re-export edge — naive import-only regexes miss re-export cycles."
+    },
+    {
+      "id": "08.mavtAnchorsAndIntervals",
+      "passed": true,
+      "expected": [
+        [
+          0.55,
+          0.55
+        ],
+        [
+          0.45,
+          0.45
+        ],
+        [
+          0.6,
+          1
+        ]
+      ],
+      "computed": {
+        "scores": [
+          [
+            0.55,
+            0.55
+          ],
+          [
+            0.45,
+            0.45
+          ],
+          [
+            0.6,
+            1
+          ]
+        ],
+        "tieAtW0_05": [
+          0.5,
+          0.5
+        ],
+        "decoyScore": [
+          0,
+          0
+        ],
+        "rankInvariant": true
+      }
+    },
+    {
+      "id": "09.rfc4180AndBigIntLedger",
+      "passed": true,
+      "expected": {
+        "closing": "191440",
+        "netSpending": "8560",
+        "income": "120000"
+      },
+      "computed": {
+        "closing": "191440",
+        "netSpending": "8560",
+        "income": "120000",
+        "quotedCommaMerchantParsed": true,
+        "jpyMinor": "1000",
+        "kwdMinor": "250"
+      }
+    },
+    {
+      "id": "10.capabilityPolicyAndBounds",
+      "passed": true,
+      "expected": {
+        "maxSteps": 32,
+        "forbiddenOperations": [
+          "eval",
+          "fetch",
+          "shell"
+        ]
+      },
+      "computed": {
+        "policyRejects": true,
+        "stepBoundValid": true,
+        "forbiddenCount": 3
+      }
+    }
+  ]
+}

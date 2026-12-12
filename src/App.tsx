@@ -15,6 +15,7 @@ import {
 import {
   computeBlobFingerprint,
   computeTidyArrangement,
+  extractImageUrlFromHtml,
   findDuplicateReference,
   formatTimecode,
   validateCaptureUrl,
@@ -471,6 +472,171 @@ export function App() {
     engineRef.current?.fitItems([target], inspectedId ? 420 : 0, true);
   }, [inspectedId]);
 
+  const hydrateUrlReference = useCallback(
+    async (
+      itemId: string,
+      workspaceId: string,
+      canonicalUrl: string,
+      domain: string,
+      expectedImage: boolean,
+    ) => {
+      try {
+        const res = await fetch('/api/capture-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: canonicalUrl }),
+        });
+
+        if (!res.ok) {
+          if (expectedImage && activeWorkspaceRef.current.id === workspaceId) {
+            showToast(`Saved link from ${domain} — image could not be fetched directly.`);
+          }
+          return;
+        }
+
+        const resolution = res.headers.get('x-relic-resolution');
+        const decodeHeader = (name: string): string | undefined => {
+          const val = res.headers.get(name);
+          if (!val) return undefined;
+          try {
+            return decodeURIComponent(val);
+          } catch {
+            return val;
+          }
+        };
+
+        if (resolution === 'image' || resolution === 'webpage-preview') {
+          const blob = await res.blob();
+          if (!blob || blob.size === 0) return;
+
+          const [dims, fingerprint] = await Promise.all([
+            measureImageFile(blob),
+            computeBlobFingerprint(blob),
+          ]);
+
+          // Abort cleanly if user switched workspace or deleted/undid the item while fetching
+          const ws = activeWorkspaceRef.current;
+          if (ws.id !== workspaceId) return;
+          const current = itemsRef.current.find((it) => it.id === itemId);
+          if (!current) return;
+
+          const assetId = makeId('asset');
+          const mimeType = blob.type || res.headers.get('content-type')?.split(';')[0] || 'image/png';
+          const now = Date.now();
+
+          sessionAssetsRef.current.set(assetId, blob);
+          if (!ws.isDemo) {
+            try {
+              await relicStorage.saveAsset({
+                id: assetId,
+                blob,
+                mimeType,
+                byteSize: blob.size,
+                contentHash: fingerprint,
+                width: dims.width,
+                height: dims.height,
+                createdAt: now,
+              });
+            } catch {
+              // Keep in-session preview if IndexedDB quota is tight
+            }
+          }
+
+          const isDirectImage = resolution === 'image';
+          const fetchedTitle = decodeHeader('x-relic-title');
+          const fetchedDesc = decodeHeader('x-relic-description');
+          const finalUrl = decodeHeader('x-relic-final-url') || canonicalUrl;
+
+          const display = isDirectImage
+            ? fitDisplayDimensions(dims.width, dims.height, 360)
+            : (() => {
+                const media = fitDisplayDimensions(dims.width, dims.height, 380);
+                return { width: media.width, height: media.height + 24 };
+              })();
+
+          // Keep center anchored so resizing feels calm and spatial
+          const nextX = Math.round(current.x + (current.width - display.width) / 2);
+          const nextY = Math.round(current.y + (current.height - display.height) / 2);
+
+          const updatedList = itemsRef.current.map((it): ReferenceItem => {
+            if (it.id !== itemId) return it;
+            const nextKind: ReferenceKind = isDirectImage ? 'image' : it.kind;
+            return {
+              ...it,
+              kind: nextKind,
+              title: fetchedTitle && !isDirectImage ? fetchedTitle : it.title,
+              assetId,
+              x: nextX,
+              y: nextY,
+              width: display.width,
+              height: display.height,
+              naturalWidth: dims.width,
+              naturalHeight: dims.height,
+              article:
+                nextKind === 'article'
+                  ? {
+                      publication: it.article?.publication || it.provenance.platform || it.provenance.domain || 'Web',
+                      excerpt: fetchedDesc || it.article?.excerpt || finalUrl,
+                    }
+                  : it.article,
+              provenance: {
+                ...it.provenance,
+                sourceUrl: finalUrl,
+                archiveStatus: isDirectImage ? 'archived-local' : 'canonical-link',
+                mimeType,
+                byteSize: blob.size,
+                contentHash: fingerprint,
+              },
+              updatedAt: now,
+            };
+          });
+
+          await commitMutation('Archive remote image', updatedList, {
+            recordHistory: false,
+            confirmToast: isDirectImage ? `Archived image from ${domain}` : undefined,
+          });
+          return;
+        }
+
+        // Metadata-only JSON response for HTML pages without a fetchable preview image
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('application/json')) {
+          const meta = (await res.json()) as {
+            resolution?: string;
+            title?: string;
+            description?: string;
+            finalUrl?: string;
+          };
+          if (activeWorkspaceRef.current.id !== workspaceId) return;
+          const current = itemsRef.current.find((it) => it.id === itemId);
+          if (!current || (!meta.title && !meta.description)) return;
+
+          const updatedList = itemsRef.current.map((it): ReferenceItem => {
+            if (it.id !== itemId) return it;
+            return {
+              ...it,
+              title: meta.title || it.title,
+              article:
+                it.kind === 'article'
+                  ? {
+                      publication: it.article?.publication || it.provenance.platform || it.provenance.domain || 'Web',
+                      excerpt: meta.description || it.article?.excerpt || it.provenance.sourceUrl || '',
+                    }
+                  : it.article,
+              updatedAt: Date.now(),
+            };
+          });
+          await commitMutation('Update link metadata', updatedList, { recordHistory: false });
+        }
+      } catch {
+        if (expectedImage && activeWorkspaceRef.current.id === workspaceId) {
+          showToast(`Saved link from ${domain} — offline or unreachable image.`);
+        }
+      }
+    },
+    [commitMutation, showToast],
+  );
+
   const handleCaptureUrl = useCallback(
     (rawUrl: string, atWorld?: { x: number; y: number }): { ok: boolean; error?: string } => {
       const checked = validateCaptureUrl(rawUrl);
@@ -497,7 +663,9 @@ export function App() {
           ? { width: 420, height: 196 }
           : kind === 'typography'
             ? { width: 290, height: 180 }
-            : { width: 380, height: 244 };
+            : kind === 'image'
+              ? { width: 320, height: 240 }
+              : { width: 380, height: 244 };
 
       const pos = findOpenPlacement(itemsRef.current, dims.width, dims.height, anchor.x, anchor.y);
       const now = Date.now();
@@ -551,12 +719,25 @@ export function App() {
       const next = [...itemsRef.current, newItem];
       setSelectedIds([newItem.id]);
       void commitMutation('Save link', next, {
-        confirmToast: `Saved link from ${checked.domain}`,
+        confirmToast:
+          kind === 'image'
+            ? `Fetching image from ${checked.domain}…`
+            : `Saved link from ${checked.domain}`,
         allowUndoToast: true,
+      }).then((saved) => {
+        if (saved) {
+          void hydrateUrlReference(
+            newItem.id,
+            ws.id,
+            checked.canonicalUrl,
+            checked.domain,
+            kind === 'image',
+          );
+        }
       });
       return { ok: true };
     },
-    [commitMutation, focusReference, nextZIndex, showToast],
+    [commitMutation, focusReference, hydrateUrlReference, nextZIndex, showToast],
   );
 
   const handleCaptureFiles = useCallback(
@@ -1158,19 +1339,30 @@ export function App() {
         return;
       }
 
-      const text = dt.getData('text/plain')?.trim();
+      const text = dt.getData('text/plain')?.trim() || '';
+      const htmlImgUrl = extractImageUrlFromHtml(dt.getData('text/html'));
+
+      if (text) {
+        const asUrl = validateCaptureUrl(text);
+        if (asUrl.ok) {
+          e.preventDefault();
+          handleCaptureUrl(text);
+          return;
+        }
+      }
+
+      if (htmlImgUrl) {
+        e.preventDefault();
+        handleCaptureUrl(htmlImgUrl);
+        return;
+      }
+
       if (!text) return;
       e.preventDefault();
-
-      const asUrl = validateCaptureUrl(text);
-      if (asUrl.ok) {
-        handleCaptureUrl(text);
-      } else {
-        const lines = text.split(/\r?\n/).filter(Boolean);
-        const title = (lines[0] || text).slice(0, 72);
-        const body = lines.length > 1 ? lines.slice(1).join('\n') : text.length > 72 ? text : '';
-        handleCaptureNote(title, body);
-      }
+      const lines = text.split(/\r?\n/).filter(Boolean);
+      const title = (lines[0] || text).slice(0, 72);
+      const body = lines.length > 1 ? lines.slice(1).join('\n') : text.length > 72 ? text : '';
+      handleCaptureNote(title, body);
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);

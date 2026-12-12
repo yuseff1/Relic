@@ -4,16 +4,19 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --port 3000 --host 0.0.0.0",
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 3000 --host 0.0.0.0",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/core/*.test.ts",
+    "test": "tsx --test src/core/*.test.ts src/server/*.test.ts",
     "check:relic": "node tools/check-relic.mjs"
   },
   "dependencies": {
+    "@types/express": "^5.0.6",
     "@ui-sdk/core": "0.1.0-beta.13",
     "@ui-sdk/react": "0.1.0-beta.13",
+    "express": "^5.3.0",
     "glisse": "^1.0.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

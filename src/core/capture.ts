@@ -14,7 +14,17 @@ export interface InvalidUrl {
   reason: string;
 }
 
-const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|avif|gif|svg)(?:$|\?)/i;
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|avif|gif|svg|bmp|ico)(?:$|\?)/i;
+const IMAGE_QUERY_RE = /(?:^|[?&])(?:fm|format|ext)=(?:png|jpe?g|webp|avif|gif)(?:$|&)/i;
+const IMAGE_CDN_HOSTS = new Set([
+  'images.unsplash.com',
+  'i.pinimg.com',
+  'pbs.twimg.com',
+  'i.imgur.com',
+  'i.redd.it',
+  'images.pexels.com',
+  'cdn.dribbble.com',
+]);
 const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v)(?:$|\?)/i;
 const ARTICLE_PATH_RE = /\/(?:essay|essays|article|articles|blog|journal|notes|writing|posts?|p\/)/i;
 
@@ -35,7 +45,38 @@ const PLATFORM_MAP: Record<string, string> = {
   'substack.com': 'Substack',
   'fonts.google.com': 'Google Fonts',
   'fontsinuse.com': 'Fonts In Use',
+  'unsplash.com': 'Unsplash',
+  'pinimg.com': 'Pinterest',
+  'pinterest.com': 'Pinterest',
+  'imgur.com': 'Imgur',
 };
+
+/**
+ * Extracts a safe http/https image URL from clipboard or drag-and-drop HTML fragments
+ * (such as "Copy Image" or dragging an image from another browser tab).
+ */
+export function extractImageUrlFromHtml(html: string): string | null {
+  if (!html) return null;
+  const imgMatch = html.match(/<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+  const raw = imgMatch?.[1] ?? imgMatch?.[2] ?? imgMatch?.[3];
+  if (!raw) return null;
+  const decoded = raw.replace(/&amp;/gi, '&').trim();
+  const checked = validateCaptureUrl(decoded);
+  return checked.ok ? checked.canonicalUrl : null;
+}
+
+/**
+ * Extracts the first non-comment URL from a text/uri-list payload (RFC 2483).
+ */
+export function extractFirstUrlFromUriList(uriList: string): string | null {
+  if (!uriList) return null;
+  for (const line of uriList.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    return trimmed;
+  }
+  return null;
+}
 
 /**
  * Strictly validates and normalizes an untrusted URL input.
@@ -100,7 +141,11 @@ export function validateCaptureUrl(rawInput: string): ValidatedUrl | InvalidUrl 
     domain;
 
   let inferredKind: ReferenceKind = 'website';
-  if (IMAGE_EXT_RE.test(url.pathname)) {
+  if (
+    IMAGE_EXT_RE.test(url.pathname) ||
+    IMAGE_QUERY_RE.test(url.search) ||
+    IMAGE_CDN_HOSTS.has(domain)
+  ) {
     inferredKind = 'image';
   } else if (VIDEO_EXT_RE.test(url.pathname) || domain === 'vimeo.com' || domain === 'youtu.be' || (domain === 'youtube.com' && url.pathname.includes('watch'))) {
     inferredKind = 'video';

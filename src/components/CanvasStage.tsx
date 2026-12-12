@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Glass } from 'glisse';
 import type { CameraState, ReferenceItem } from '../types/relic';
 import { CanvasEngine } from '../canvas/CanvasEngine';
+import { extractFirstUrlFromUriList, extractImageUrlFromHtml } from '../core/capture';
 
 export interface SelectionScreenRect {
   x: number;
@@ -134,10 +135,12 @@ export function CanvasStage({
       return;
     }
 
-    const droppedUrl =
-      e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
-    if (droppedUrl && droppedUrl.trim()) {
-      onDropUrl(droppedUrl.trim(), worldPos);
+    const htmlImgUrl = extractImageUrlFromHtml(e.dataTransfer.getData('text/html'));
+    const uriListUrl = extractFirstUrlFromUriList(e.dataTransfer.getData('text/uri-list'));
+    const plainText = e.dataTransfer.getData('text/plain')?.trim() || '';
+    const droppedUrl = htmlImgUrl || uriListUrl || plainText;
+    if (droppedUrl) {
+      onDropUrl(droppedUrl, worldPos);
     }
   };
 

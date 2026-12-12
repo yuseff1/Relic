@@ -1,0 +1,146 @@
+{
+  "experiment": "exp-00-storage-faults",
+  "timestamp": "2026-12-12T17:15:29.511Z",
+  "nodeVersion": "v22.23.5",
+  "commitMutationFault": {
+    "failCaughtOnOp17": true,
+    "expectedPersistedCount": 50,
+    "actualPersistedCount": 50,
+    "persistedWrites": 50,
+    "expectedHistoryDepthWithoutPhantom": 50,
+    "actualHistoryDepthWithPhantom": 51,
+    "phantomEntriesForOp17": [
+      {
+        "label": "Save #17",
+        "beforeCount": 16,
+        "afterCount": 17
+      },
+      {
+        "label": "Save #17 (retry)",
+        "beforeCount": 16,
+        "afterCount": 17
+      }
+    ],
+    "undoRedoResurrectionReproduced": true,
+    "details": "Because src/App.tsx:353 pushes to history BEFORE awaiting replaceWorkspaceReferences and catch (line 363) only rolls back items, a failed save leaves a phantom history entry; Undo then Redo resurrects the uncommitted item."
+  },
+  "writeAmplification": [
+    {
+      "itemCount": 100,
+      "singleItemBytes": 486,
+      "fullWorkspaceBytes": 49475,
+      "writeAmplificationFactor": 101.8,
+      "recordsTouchedPer1ItemMove_Current": 200,
+      "recordsTouchedPer1ItemMove_Patch": 1,
+      "recordsTouchedPer20InspectorKeystrokes_Current": 4000,
+      "cloneReferencesMs": 0.06,
+      "estimatedHistoryRamAt80EntriesMB": 7.5,
+      "verifiedClonedLen": 100
+    },
+    {
+      "itemCount": 10000,
+      "singleItemBytes": 486,
+      "fullWorkspaceBytes": 5103345,
+      "writeAmplificationFactor": 10500.7,
+      "recordsTouchedPer1ItemMove_Current": 20000,
+      "recordsTouchedPer1ItemMove_Patch": 1,
+      "recordsTouchedPer20InspectorKeystrokes_Current": 400000,
+      "cloneReferencesMs": 10.42,
+      "estimatedHistoryRamAt80EntriesMB": 778.7,
+      "verifiedClonedLen": 10000
+    }
+  ],
+  "blobFingerprint": {
+    "subtleAvailableInNode": true,
+    "shaHexLength": 24,
+    "shaBits": 96,
+    "fullSha256Bits": 256,
+    "shaTruncated": true,
+    "shaDistinctOn1ByteDiff": true,
+    "fallbackHashA": "65536-26f8edc5",
+    "fallbackHashB": "65536-26f8edc5",
+    "fallbackSilentCollisionOnDifferentFiles": true
+  },
+  "urlCaptureEdgeCases": [
+    {
+      "raw": "https://www.pinterest.com/pin/123456789012345678/",
+      "result": {
+        "ok": true,
+        "canonicalUrl": "https://www.pinterest.com/pin/123456789012345678",
+        "domain": "pinterest.com",
+        "pathTitle": "123456789012345678",
+        "platform": "Pinterest",
+        "inferredKind": "website"
+      }
+    },
+    {
+      "raw": "https://es.pinterest.com/pin/9876543210/",
+      "result": {
+        "ok": true,
+        "canonicalUrl": "https://es.pinterest.com/pin/9876543210",
+        "domain": "es.pinterest.com",
+        "pathTitle": "9876543210",
+        "platform": "Pinterest",
+        "inferredKind": "website"
+      }
+    },
+    {
+      "raw": "https://i.pinimg.com/736x/ab/cd/ef/abcdef123456.jpg",
+      "result": {
+        "ok": true,
+        "canonicalUrl": "https://i.pinimg.com/736x/ab/cd/ef/abcdef123456.jpg",
+        "domain": "i.pinimg.com",
+        "pathTitle": "Abcdef123456",
+        "platform": "Pinterest",
+        "inferredKind": "image"
+      }
+    },
+    {
+      "raw": "https://are.na/editorial-typography",
+      "result": {
+        "ok": true,
+        "canonicalUrl": "https://are.na/editorial-typography",
+        "domain": "are.na",
+        "pathTitle": "Editorial typography",
+        "platform": "Are.na",
+        "inferredKind": "website"
+      }
+    },
+    {
+      "raw": "javascript:alert(1)",
+      "result": {
+        "ok": false,
+        "reason": "Only http and https links can be saved. Check the address and try again."
+      }
+    },
+    {
+      "raw": "file:///C:/Users/owner/secret.png",
+      "result": {
+        "ok": false,
+        "reason": "Only http and https links can be saved. Check the address and try again."
+      }
+    },
+    {
+      "raw": "http://127.0.0.1:8080/private",
+      "result": {
+        "ok": true,
+        "canonicalUrl": "http://127.0.0.1:8080/private",
+        "domain": "127.0.0.1",
+        "pathTitle": "Private",
+        "platform": "127.0.0.1",
+        "inferredKind": "website"
+      }
+    },
+    {
+      "raw": "https://internal.corp/private-doc?token=secret",
+      "result": {
+        "ok": true,
+        "canonicalUrl": "https://internal.corp/private-doc?token=secret",
+        "domain": "internal.corp",
+        "pathTitle": "Private doc",
+        "platform": "internal.corp",
+        "inferredKind": "website"
+      }
+    }
+  ]
+}

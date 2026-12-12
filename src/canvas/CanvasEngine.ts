@@ -1146,9 +1146,28 @@ export class CanvasEngine {
 
     if (entry && !entry.failed) {
       const source = w < 120 && entry.sm ? entry.sm : w < 360 && entry.md ? entry.md : entry.full;
+      const srcW = source instanceof HTMLImageElement ? source.naturalWidth || source.width : source.width;
+      const srcH = source instanceof HTMLImageElement ? source.naturalHeight || source.height : source.height;
       g.imageSmoothingEnabled = true;
       g.imageSmoothingQuality = 'high';
-      g.drawImage(source, x, y, w, mediaH);
+      if (srcW > 0 && srcH > 0 && w > 0 && mediaH > 0) {
+        const srcRatio = srcW / srcH;
+        const dstRatio = w / mediaH;
+        let sx = 0;
+        let sy = 0;
+        let sw = srcW;
+        let sh = srcH;
+        if (srcRatio > dstRatio) {
+          sw = srcH * dstRatio;
+          sx = (srcW - sw) / 2;
+        } else if (srcRatio < dstRatio) {
+          sh = srcW / dstRatio;
+          sy = (srcH - sh) / 2;
+        }
+        g.drawImage(source, sx, sy, sw, sh, x, y, w, mediaH);
+      } else {
+        g.drawImage(source, x, y, w, mediaH);
+      }
     } else {
       // Honest canonical link specimen when remote webpage cannot be fetched locally via CORS
       g.fillStyle = PALETTE.surfaceWeb;

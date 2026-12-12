@@ -1,0 +1,3 @@
+# Relic · mandatory project rules
+
+Read AGENTS.md, DESIGN.md and MASTER_PROMPT.md before implementation. Apply the relevant local skills from .agents/skills/ before editing. Every UI change requires the eight Fundamentals in AGENTS.md and rendered review before sign-off. Check with node tools/check-relic.mjs. Never mark an unavailable check as passed.

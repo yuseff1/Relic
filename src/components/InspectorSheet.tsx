@@ -1,0 +1,694 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Glass } from 'glisse';
+import type { ReferenceItem } from '../types/relic';
+import { formatByteSize, formatTimecode } from '../core/capture';
+import {
+  extractSyntheticFrameBlob,
+  extractVideoElementFrameBlob,
+  renderSyntheticVideoFrame,
+} from '../core/videoSynthesizer';
+import { RangeSlider } from './liquid-glass/controls/RangeSlider';
+import {
+  CloseIcon,
+  ExternalLinkIcon,
+  ExtractFrameIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RelatedIcon,
+  StepBackIcon,
+  StepForwardIcon,
+  TrashIcon,
+} from '../icons/RelicIcons';
+
+interface InspectorSheetProps {
+  item: ReferenceItem | null;
+  allItems: ReferenceItem[];
+  resolveAssetBlob: (assetId: string) => Promise<Blob | null>;
+  onClose: () => void;
+  onUpdate: (id: string, patch: Partial<ReferenceItem>) => void;
+  onDelete: (id: string) => void;
+  onExtractFrame: (parentVideo: ReferenceItem, blob: Blob, timeSec: number, width: number, height: number) => void;
+  onFocusItem: (id: string) => void;
+}
+
+export function InspectorSheet({
+  item,
+  allItems,
+  resolveAssetBlob,
+  onClose,
+  onUpdate,
+  onDelete,
+  onExtractFrame,
+  onFocusItem,
+}: InspectorSheetProps) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState('');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playheadSec, setPlayheadSec] = useState(0);
+  const [extracting, setExtracting] = useState(false);
+
+  const syntheticCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const sheetRef = useRef<HTMLElement | null>(null);
+
+  // Resolve local IndexedDB asset URL for full-res inspection
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    setBlobUrl(null);
+
+    if (item?.assetId) {
+      resolveAssetBlob(item.assetId).then((blob) => {
+        if (!active || !blob) return;
+        createdUrl = URL.createObjectURL(blob);
+        setBlobUrl(createdUrl);
+      });
+    }
+
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [item?.id, item?.assetId, resolveAssetBlob]);
+
+  // Reset playback state when switching inspected item
+  useEffect(() => {
+    setIsPlaying(false);
+    setTagDraft('');
+    setPlayheadSec(item?.video?.currentPreviewSec ?? 0);
+  }, [item?.id, item?.video?.currentPreviewSec]);
+
+  // Move focus cleanly to inspector dialog container on open without highlighting the close button
+  useEffect(() => {
+    if (item) {
+      sheetRef.current?.focus({ preventScroll: true });
+    }
+  }, [item?.id]);
+
+  // Synthetic video playback & canvas rendering loop
+  useEffect(() => {
+    if (!item || item.kind !== 'video' || !item.video?.syntheticPreset) return;
+    const canvas = syntheticCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const duration = item.video.durationSec;
+    const preset = item.video.syntheticPreset;
+
+    renderSyntheticVideoFrame(ctx, playheadSec, duration, canvas.width, canvas.height, preset);
+
+    if (!isPlaying) return;
+
+    let raf = 0;
+    let last = performance.now();
+    let localTime = playheadSec;
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      localTime = (localTime + dt) % duration;
+      renderSyntheticVideoFrame(ctx, localTime, duration, canvas.width, canvas.height, preset);
+      setPlayheadSec(localTime);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [item, isPlaying, playheadSec]);
+
+  // Filmstrip preview canvases for synthetic video
+  const filmstripStops = useMemo(() => {
+    if (!item || item.kind !== 'video' || !item.video) return [];
+    const d = item.video.durationSec;
+    return [0.08, 0.28, 0.5, 0.72, 0.92].map((f) => Number((f * d).toFixed(2)));
+  }, [item]);
+
+  const relatedItems = useMemo(() => {
+    if (!item) return [];
+    return allItems.filter(
+      (other) =>
+        other.id !== item.id &&
+        (other.sourceVideoId === item.id ||
+          other.id === item.sourceVideoId ||
+          (item.tags.length > 0 && other.tags.some((t) => item.tags.includes(t)))),
+    ).slice(0, 6);
+  }, [item, allItems]);
+
+  if (!item) return null;
+
+  const mediaSrc = item.fixtureSrc || blobUrl;
+  const duration = item.video?.durationSec ?? 8;
+  const fps = item.video?.fps ?? 24;
+  const frameStep = 1 / fps;
+
+  const togglePlay = () => {
+    if (item.video?.syntheticPreset) {
+      setIsPlaying((p) => !p);
+    } else if (videoElRef.current) {
+      if (videoElRef.current.paused) {
+        videoElRef.current.play().catch(() => {});
+        setIsPlaying(true);
+      } else {
+        videoElRef.current.pause();
+        setIsPlaying(false);
+      }
+    }
+  };
+
+  const seekTo = (nextSec: number) => {
+    const clamped = Math.max(0, Math.min(duration, nextSec));
+    setPlayheadSec(clamped);
+    if (videoElRef.current && !item.video?.syntheticPreset) {
+      videoElRef.current.currentTime = clamped;
+    }
+  };
+
+  const handleExtractFrame = async () => {
+    if (extracting) return;
+    setExtracting(true);
+    try {
+      if (item.video?.syntheticPreset) {
+        const blob = await extractSyntheticFrameBlob(
+          playheadSec,
+          duration,
+          960,
+          540,
+          item.video.syntheticPreset,
+        );
+        onExtractFrame(item, blob, playheadSec, 960, 540);
+      } else if (videoElRef.current) {
+        const { blob, width, height } = await extractVideoElementFrameBlob(videoElRef.current);
+        onExtractFrame(item, blob, videoElRef.current.currentTime || playheadSec, width, height);
+      }
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const handleAddTag = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = tagDraft.trim().toLowerCase().replace(/^#/, '');
+    if (!cleaned || item.tags.includes(cleaned)) {
+      setTagDraft('');
+      return;
+    }
+    onUpdate(item.id, { tags: [...item.tags, cleaned] });
+    setTagDraft('');
+  };
+
+  const archiveLabel =
+    item.provenance.archiveStatus === 'archived-local'
+      ? 'Archived locally'
+      : item.provenance.archiveStatus === 'canonical-link'
+        ? 'Saved link (external)'
+        : 'Demo fixture';
+
+  const captureDate = new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(item.provenance.capturedAt);
+
+  return (
+    <aside
+      ref={sheetRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-label={`Inspect ${item.title}`}
+      data-testid="inspector-sheet"
+      style={{
+        top: 'calc(var(--edge-inset) + 52px + env(safe-area-inset-top, 0px))',
+        right: 'calc(var(--edge-inset) + env(safe-area-inset-right, 0px))',
+        bottom: 'calc(var(--edge-inset) + 58px + env(safe-area-inset-bottom, 0px))',
+        transformOrigin: 'right center',
+      }}
+      className="relic-enter fixed z-30 flex w-[min(404px,calc(100vw-32px))] flex-col outline-none"
+    >
+      <Glass
+        variant="regular"
+        className="relic-glass-card flex h-full w-full flex-col overflow-hidden text-[#F2F2F2]"
+      >
+        {/* Top bar */}
+        <div
+          className="flex h-[50px] shrink-0 items-center justify-between gap-2 px-4"
+          style={{ borderBottom: '1px solid var(--relic-hairline)' }}
+        >
+          <div className="min-w-0 flex-1 text-[12px]" style={{ color: 'var(--relic-text-secondary)' }}>
+            <span className="capitalize">{item.kind}</span>
+            <span aria-hidden="true"> · </span>
+            <span>{archiveLabel}</span>
+          </div>
+          <div className="flex items-center gap-1">
+            {item.provenance.sourceUrl && (
+              <a
+                href={item.provenance.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open original source"
+                title="Open original source"
+                className="relic-btn flex h-8 w-8 items-center justify-center rounded-full"
+                style={{ color: 'var(--relic-text-secondary)' }}
+              >
+                <ExternalLinkIcon size={16} />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => onDelete(item.id)}
+              aria-label={`Delete ${item.title}`}
+              title="Delete reference"
+              className="relic-btn flex h-8 w-8 items-center justify-center rounded-full"
+              style={{ color: 'var(--relic-error)' }}
+            >
+              <TrashIcon size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close inspector"
+              title="Close (Esc)"
+              data-testid="inspector-close"
+              className="relic-btn flex h-8 w-8 items-center justify-center rounded-full"
+              style={{ color: 'var(--relic-text-secondary)' }}
+            >
+              <CloseIcon size={16} />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable interior */}
+        <div className="relic-scroll flex-1 overflow-y-auto px-4 pt-4 pb-5">
+          {/* Media Stage */}
+          {item.kind === 'video' ? (
+            <div className="mb-4 flex flex-col gap-3">
+              <div
+                className="relative aspect-video w-full overflow-hidden rounded-[12px]"
+                style={{
+                  backgroundColor: '#0E0E0E',
+                  outline: '1px solid var(--relic-image-outline)',
+                  outlineOffset: '-1px',
+                }}
+              >
+                {item.video?.syntheticPreset ? (
+                  <canvas
+                    ref={syntheticCanvasRef}
+                    width={640}
+                    height={360}
+                    className="block h-full w-full object-contain"
+                  />
+                ) : mediaSrc ? (
+                  <video
+                    ref={videoElRef}
+                    src={mediaSrc}
+                    playsInline
+                    muted
+                    loop
+                    onTimeUpdate={(e) => setPlayheadSec(e.currentTarget.currentTime)}
+                    className="block h-full w-full object-contain"
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-[13px]" style={{ color: 'var(--relic-text-secondary)' }}>
+                    Saved video link — local playback unavailable
+                  </div>
+                )}
+              </div>
+
+              {/* Liquid Glass Refractive Scrubber & Transport */}
+              {(item.video?.syntheticPreset || mediaSrc) && (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center gap-3">
+                    <div className="min-w-0 flex-1" aria-label="Timeline position">
+                      <RangeSlider
+                        label=""
+                        showValue={false}
+                        theme="dark"
+                        color="#E8E8E8"
+                        size="sm"
+                        lensScale={0.76}
+                        min={0}
+                        max={duration}
+                        step={0.04}
+                        value={playheadSec}
+                        onChange={(nextVal) => {
+                          setIsPlaying(false);
+                          seekTo(nextVal);
+                        }}
+                      />
+                    </div>
+                    <span
+                      className="tabular shrink-0 text-[12px]"
+                      style={{ color: 'var(--relic-text-secondary)' }}
+                      data-testid="video-timecode"
+                    >
+                      {formatTimecode(playheadSec)} / {formatTimecode(duration)}
+                    </span>
+                  </div>
+
+                  {/* Clickable Filmstrip for synthetic video */}
+                  {item.video?.syntheticPreset && (
+                    <div className="grid grid-cols-5 gap-1.5" aria-label="Video filmstrip frames">
+                      {filmstripStops.map((sec) => (
+                        <FilmstripCell
+                          key={sec}
+                          sec={sec}
+                          duration={duration}
+                          preset={item.video!.syntheticPreset!}
+                          active={Math.abs(playheadSec - sec) < 0.45}
+                          onPick={() => {
+                            setIsPlaying(false);
+                            seekTo(sec);
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsPlaying(false);
+                          seekTo(playheadSec - frameStep);
+                        }}
+                        aria-label="Previous frame"
+                        title="Step back 1 frame"
+                        className="relic-btn flex h-8 w-8 items-center justify-center rounded-full"
+                        style={{ color: 'var(--relic-text-secondary)' }}
+                      >
+                        <StepBackIcon size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={togglePlay}
+                        aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                        className="relic-btn flex h-8 w-8 items-center justify-center rounded-full"
+                        style={{
+                          backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                          color: 'var(--relic-text-primary)',
+                        }}
+                      >
+                        {isPlaying ? (
+                          <PauseIcon size={16} />
+                        ) : (
+                          <span className="translate-x-[1.5px]">
+                            <PlayIcon size={16} active />
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsPlaying(false);
+                          seekTo(playheadSec + frameStep);
+                        }}
+                        aria-label="Next frame"
+                        title="Step forward 1 frame"
+                        className="relic-btn flex h-8 w-8 items-center justify-center rounded-full"
+                        style={{ color: 'var(--relic-text-secondary)' }}
+                      >
+                        <StepForwardIcon size={16} />
+                      </button>
+                    </div>
+
+                    {/* Single primary monochrome action in view: Extract frame */}
+                    <Button
+                      variant="filled"
+                      loading={extracting}
+                      icon={<ExtractFrameIcon size={15} />}
+                      onClick={handleExtractFrame}
+                      className="relic-card-cta"
+                      data-testid="inspector-extract-frame"
+                    >
+                      {extracting ? 'Extracting…' : 'Extract frame'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (item.kind === 'image' || (item.kind === 'website' && mediaSrc)) && mediaSrc ? (
+            <div
+              className="mb-4 flex max-h-[260px] w-full items-center justify-center overflow-hidden rounded-[12px]"
+              style={{ backgroundColor: '#0E0E0E' }}
+            >
+              <img
+                src={mediaSrc}
+                alt={item.title}
+                referrerPolicy="no-referrer"
+                className="max-h-[260px] w-auto object-contain"
+                style={{
+                  outline: '1px solid var(--relic-image-outline)',
+                  outlineOffset: '-1px',
+                }}
+              />
+            </div>
+          ) : item.kind === 'typography' && item.typography ? (
+            <div
+              className="mb-4 rounded-[12px] p-5"
+              style={{
+                backgroundColor: 'rgba(16, 16, 16, 0.72)',
+                outline: '1px solid var(--relic-image-outline)',
+                outlineOffset: '-1px',
+              }}
+            >
+              <div
+                className="text-[52px] leading-none"
+                style={{
+                  fontFamily:
+                    item.typography.styleVariant === 'serif'
+                      ? 'var(--font-serif)'
+                      : item.typography.styleVariant === 'mono'
+                        ? 'var(--font-mono)'
+                        : 'var(--font-sans)',
+                  color: 'var(--relic-text-primary)',
+                }}
+              >
+                {item.typography.specimenGlyph}
+              </div>
+              <p className="mt-3 text-[14px]" style={{ color: 'var(--relic-text-secondary)' }}>
+                {item.typography.specimenLine}
+              </p>
+              <div className="mt-2 text-[12px]" style={{ color: 'var(--relic-outline)' }}>
+                {item.typography.family} · {item.typography.weights}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Editable Title */}
+          <div className="mb-3">
+            <label htmlFor="inspector-title" className="sr-only">
+              Reference title
+            </label>
+            <input
+              id="inspector-title"
+              type="text"
+              value={item.title}
+              onChange={(e) => onUpdate(item.id, { title: e.target.value })}
+              data-testid="inspector-title-input"
+              className="w-full rounded-[8px] bg-transparent px-1.5 py-1 -mx-1.5 text-[17px] font-medium leading-6 outline-none focus:bg-black/30"
+              style={{ color: 'var(--relic-text-primary)' }}
+            />
+            {item.subtitle && (
+              <p className="mt-0.5 text-[13px]" style={{ color: 'var(--relic-text-secondary)' }}>
+                {item.subtitle}
+              </p>
+            )}
+          </div>
+
+          {/* Clean unboxed provenance metadata (zero pills) */}
+          <div
+            className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-4"
+            style={{ color: 'var(--relic-outline)' }}
+          >
+            <span>{captureDate}</span>
+            {item.provenance.domain && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="truncate max-w-[180px]">{item.provenance.domain}</span>
+              </>
+            )}
+            {item.naturalWidth > 0 && item.kind !== 'note' && item.kind !== 'article' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular">
+                  {item.naturalWidth}×{item.naturalHeight}
+                </span>
+              </>
+            )}
+            {item.provenance.byteSize && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular">{formatByteSize(item.provenance.byteSize)}</span>
+              </>
+            )}
+            {item.sourceTimestampSec !== undefined && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular">Frame {formatTimecode(item.sourceTimestampSec)}</span>
+              </>
+            )}
+          </div>
+
+          {/* Notes */}
+          <div className="mb-4">
+            <label
+              htmlFor="inspector-note"
+              className="mb-1.5 block text-[12px]"
+              style={{ color: 'var(--relic-text-secondary)' }}
+            >
+              Notes
+            </label>
+            <textarea
+              id="inspector-note"
+              rows={4}
+              value={item.note}
+              onChange={(e) => onUpdate(item.id, { note: e.target.value })}
+              placeholder="Record why you saved this — typography, light, pacing, structure…"
+              data-testid="inspector-note-input"
+              className="relic-scroll w-full resize-none rounded-[12px] px-3 py-2 text-[16px] sm:text-[13px] leading-5 outline-none placeholder:text-[#8A8A8A]"
+              style={{
+                backgroundColor: 'rgba(16, 16, 16, 0.72)',
+                color: 'var(--relic-text-primary)',
+                border: '1px solid var(--relic-hairline)',
+              }}
+            />
+          </div>
+
+          {/* Tags */}
+          <div className="mb-4">
+            <label
+              htmlFor="inspector-tag-input"
+              className="mb-1.5 block text-[12px]"
+              style={{ color: 'var(--relic-text-secondary)' }}
+            >
+              Tags
+            </label>
+            <div className="mb-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[13px]">
+              {item.tags.length === 0 ? (
+                <span className="text-[12px]" style={{ color: 'var(--relic-outline)' }}>
+                  No tags yet
+                </span>
+              ) : (
+                item.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1"
+                    style={{ color: 'var(--relic-text-secondary)' }}
+                  >
+                    <span>#{tag}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdate(item.id, { tags: item.tags.filter((t) => t !== tag) })
+                      }
+                      aria-label={`Remove tag ${tag}`}
+                      className="relic-btn flex h-5 w-5 items-center justify-center rounded-full"
+                      style={{ color: 'var(--relic-outline)' }}
+                    >
+                      <CloseIcon size={12} />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+            <form onSubmit={handleAddTag} className="flex items-center gap-2">
+              <input
+                id="inspector-tag-input"
+                type="text"
+                value={tagDraft}
+                onChange={(e) => setTagDraft(e.target.value)}
+                placeholder="Add a tag"
+                data-testid="inspector-tag-input"
+                className="relic-field h-[34px] min-w-0 flex-1 px-3 text-[16px] sm:text-[13px] outline-none"
+              />
+              <button
+                type="submit"
+                aria-label="Add tag"
+                className="relic-btn flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[12px]"
+                style={{
+                  backgroundColor: 'rgba(255, 255, 255, 0.10)',
+                  color: 'var(--relic-text-primary)',
+                }}
+              >
+                <PlusIcon size={15} />
+              </button>
+            </form>
+          </div>
+
+          {/* Related References (parent video, extracted frames, or shared tags) */}
+          {relatedItems.length > 0 && (
+            <div className="pt-3" style={{ borderTop: '1px solid var(--relic-hairline)' }}>
+              <div
+                className="mb-2 flex items-center gap-1.5 text-[12px]"
+                style={{ color: 'var(--relic-text-secondary)' }}
+              >
+                <RelatedIcon size={15} />
+                <span>Related on canvas</span>
+              </div>
+              <div className="flex flex-col gap-1">
+                {relatedItems.map((rel) => (
+                  <button
+                    key={rel.id}
+                    type="button"
+                    onClick={() => onFocusItem(rel.id)}
+                    className="relic-btn flex min-h-[34px] w-full items-center justify-between gap-2 rounded-[10px] px-2.5 text-start text-[13px]"
+                    style={{ color: 'var(--relic-text-primary)' }}
+                  >
+                    <span className="min-w-0 truncate">{rel.title}</span>
+                    <span className="shrink-0 text-[11px]" style={{ color: 'var(--relic-outline)' }}>
+                      {rel.sourceVideoId === item.id
+                        ? 'Extracted frame'
+                        : rel.id === item.sourceVideoId
+                          ? 'Source video'
+                          : rel.kind}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </Glass>
+    </aside>
+  );
+}
+
+function FilmstripCell({
+  sec,
+  duration,
+  preset,
+  active,
+  onPick,
+}: {
+  sec: number;
+  duration: number;
+  preset: 'bauhaus-light' | 'kinetic-grid';
+  active: boolean;
+  onPick: () => void;
+}) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    renderSyntheticVideoFrame(ctx, sec, duration, c.width, c.height, preset);
+  }, [sec, duration, preset]);
+
+  return (
+    <button
+      type="button"
+      onClick={onPick}
+      aria-label={`Jump to ${formatTimecode(sec)}`}
+      className="relic-btn relative aspect-video overflow-hidden rounded-[6px]"
+      style={{
+        outline: active ? '1.5px solid var(--relic-accent)' : '1px solid var(--relic-image-outline)',
+        outlineOffset: '-1px',
+      }}
+    >
+      <canvas ref={ref} width={112} height={63} className="block h-full w-full object-cover" />
+    </button>
+  );
+}

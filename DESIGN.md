@@ -19,17 +19,17 @@ Use a system sans stack with native rendering. Start with metadata 12/16, contro
 
 | Semantic role | Starting value |
 | --- | --- |
-| Canvas | #101112 |
-| Controls | #1C1D20 |
-| Raised and hover | #292B30 |
-| Primary text | #F3F3EF |
-| Secondary text | #B3B5BB |
-| Essential outline | #858992 |
-| Focus and selection | #F4C676 |
-| Ink on accent | #191711 |
-| Error | #FF958B |
+| Canvas | #101010 |
+| Controls | #191919 |
+| Raised and hover | #1F1F1F |
+| Primary text | #F2F2F2 |
+| Secondary text | #A8A8A8 |
+| Essential outline | #8C8C8C |
+| Focus and selection | #F2F2F2 |
+| Ink on primary fill | #111111 |
+| Error | #F87171 |
 
-Define colors once as semantic tokens. Keep the warm accent scarce. Default to opaque surfaces. Check contrast on final composited pixels over white, saturated and near-black imagery. Aim for at least 4.5:1 for normal text, 3:1 for large text and meaningful control edges. Use a dark underlay beneath the focus ring on unpredictable media. Give selected and error states a shape, icon or words as well as color. Never tint original media to make a theme work.
+Define colors once as semantic tokens. Keep the interface strictly achromatic monochrome so user artwork carries all color; reserve coral-red (`#F87171`) solely for destructive actions and validation errors. Use solid `#F2F2F2` with `#111111` ink (16.9:1 contrast) for the single primary filled action per view. Check contrast on final composited pixels over white, saturated and near-black imagery. Aim for at least 4.5:1 for normal text, 3:1 for large text and meaningful control edges. Use a dark underlay beneath the focus ring on unpredictable media. Give selected and error states a shape, icon or words as well as color. Never tint original media to make a theme work.
 
 ## Original icon family
 
@@ -54,4 +54,8 @@ Check 360 × 800, 1280 × 720 and 1920 × 1080 with the same library. Test 100%,
 
 ## Confirmed feedback
 
-Dark default, full canvas, no permanent sidebar, corner controls, centered bottom prompt, original icons and deliberate spacing are user decisions. Add future approved changes here with the affected surface and a way to catch a recurrence.
+- Dark default, full canvas, no permanent sidebar, corner controls, centered bottom prompt, original icons and deliberate spacing are user decisions.
+- **Achromatic darkroom monochrome palette (no blue accent)** (scope: all chrome, focus/selection frames, primary buttons, active icons, video scrubber, snap guides): User rejected blue accents (`#00BCFF`/`#00A6F4`). Use pure graphite surfaces (`#101010` canvas, `rgba(24, 24, 24, 0.80)` Liquid Glass cards), crisp `#F2F2F2` primary ink, `#A8A8A8` secondary ink, solid `#F2F2F2` primary buttons with `#111111` ink (16.9:1 contrast), and `#F87171` strictly for delete/errors. Regression check: verify zero blue tokens (`#00BCFF`, `#00A6F4`, `#0088ff`) remain in app styles or canvas renders.
+- **Liquid Glass floating controls & concentric `better-ui` cards** (scope: corner controls, prompt bar, popovers, selection bar, inspector sheet, video scrubber, and toasts): Combines `liquidglass.onemorethink.dev` WebGL2 refractive capsules (`GlassButton`, `GlassButtonGroup`, `RangeSlider` with `setGlassTempo('quick')`) and unified `glisse` (`Glass variant="regular"`, `Button`, `SegmentedControl`) cards using exact concentric radii (`28px` outer card = `12px` inner controls + `16px` padding; `9px` segmented thumb = `12px` track - `3px` pad), structural `1px` input borders, and 2× between-group vs within-group spacing (`16px` vs `6px`). Regression check: zoom-inspect the capture card and inspector at 2× to confirm concentric corners, single clean focus ring, >= 16:1 primary CTA legibility, and zero chalky outer double borders.
+
+

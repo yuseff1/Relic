@@ -1,0 +1,404 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   Relic Design System Tokens
+   Pure achromatic darkroom monochrome + Liquid Glass (onemorethink & Glisse)
+   Exact concentric radii, structural input borders, and 16.9:1 primary CTAs
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  /* Pure achromatic monochrome palette — user artwork carries all color */
+  --relic-canvas: #101010;
+  --relic-preview: #151515;
+  --relic-control: #191919;
+  --relic-raised: #222222;
+  --relic-raised-strong: #2B2B2B;
+  --relic-text-primary: #F2F2F2;
+  --relic-text-paragraph: #DCDCDC;
+  --relic-text-secondary: #A8A8A8;
+  --relic-outline: #8C8C8C;
+  --relic-accent: #F2F2F2;
+  --relic-accent-strong: #FFFFFF;
+  --relic-accent-ink: #111111;
+  --relic-error: #F87171;
+
+  /* Crisp dark-mode shadow-border hairlines (better-ui/surfaces.md) */
+  --relic-hairline: rgba(255, 255, 255, 0.09);
+  --relic-hairline-hover: rgba(255, 255, 255, 0.15);
+  --relic-hairline-strong: rgba(255, 255, 255, 0.18);
+  --relic-input-border: rgba(255, 255, 255, 0.16);
+  --relic-input-border-focus: rgba(255, 255, 255, 0.48);
+  --relic-image-outline: oklch(1 0 0 / 0.1);
+  --relic-card-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.68),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  /* Glisse Liquid Glass dark tokens harmonized to monochrome darkroom */
+  --lg-foreground: #F2F2F2;
+  --lg-muted: #A8A8A8;
+  --lg-fill: #F2F2F2;
+  --lg-destructive: #F87171;
+  --lg-ring: rgba(242, 242, 242, 0.72);
+  --lg-glass: rgb(24 24 24 / 0.78);
+  --lg-glass-active: rgb(42 42 42 / 0.86);
+  --lg-glass-clear: rgb(255 255 255 / 0.10);
+  --lg-glass-clear-active: rgb(255 255 255 / 0.18);
+  --lg-field-glass: rgb(18 18 18 / 0.80);
+  --lg-field-glass-active: rgb(32 32 32 / 0.88);
+  --lg-surface: rgb(24 24 24 / 0.90);
+  --lg-surface-edge: rgba(255, 255, 255, 0.11);
+  --lg-edge: rgba(255, 255, 255, 0.12);
+  --lg-placeholder: rgba(242, 242, 242, 0.44);
+  --lg-segment-track: rgba(255, 255, 255, 0.06);
+  --lg-segment-thumb: rgba(255, 255, 255, 0.15);
+  --lg-segment-label: #F2F2F2;
+
+  /* Named spacing scale (DESIGN.md: 4, 8, 12, 16, 20, 24, 32, 48 px) */
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-48: 48px;
+
+  /* Exact concentric radii: outer (28px) = inner (12px) + padding (16px); thumb (9px) = track (12px) - inset (3px) */
+  --radius-card: 28px;
+  --radius-control: 12px;
+  --radius-thumb: 9px;
+
+  /* Edge margins & safe areas */
+  --edge-inset: 24px;
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-serif: "Iowan Old Style", "New York", Georgia, "Times New Roman", serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Motion (better-motion & emil-design-eng) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-settle: cubic-bezier(0.2, 0, 0, 1);
+  --dur-press: 130ms;
+  --dur-fast: 150ms;
+  --dur-enter: 180ms;
+  --dur-exit: 130ms;
+}
+
+@media (max-width: 720px) {
+  :root,
+  [data-theme="dark"] {
+    --edge-inset: 16px;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--relic-canvas);
+  color: var(--relic-text-primary);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color-scheme: dark;
+}
+
+::selection {
+  background-color: rgba(255, 255, 255, 0.22);
+  color: var(--relic-text-primary);
+}
+
+/* Focus rings: dark underlay + crisp monochrome ring for 3:1+ contrast over any media */
+:focus-visible:not([tabindex="-1"]) {
+  outline: 2px solid var(--relic-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(16, 16, 16, 0.90);
+}
+
+[tabindex="-1"]:focus,
+[tabindex="-1"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+#relic-prompt-input:focus-visible,
+.lg-input input:focus-visible,
+.relic-field:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.lg-input:focus-within {
+  box-shadow: 0 0 0 1.5px var(--relic-input-border-focus);
+}
+
+/* Guarantee crisp dark-mode readability on Liquid Glass hosts over bright media */
+[data-glass-host][data-glass-tone="light"] {
+  color: var(--relic-text-primary);
+}
+
+/* Unified Liquid Glass card surface: single clean specular rim, exact 28px concentric outer radius */
+.relic-glass-card.lg-glass {
+  border-radius: var(--radius-card);
+  border: 0;
+  background-color: rgba(22, 22, 22, 0.84);
+  background-image: none;
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  backdrop-filter: blur(22px) saturate(1.2);
+  box-shadow: var(--relic-card-shadow);
+  overscroll-behavior: contain;
+}
+
+/* Structural input field inside cards: exact 12px concentric radius, 3:1+ border contrast */
+.relic-field {
+  width: 100%;
+  border-radius: var(--radius-control);
+  background-color: rgba(12, 12, 12, 0.72);
+  border: 1px solid var(--relic-input-border);
+  color: var(--relic-text-primary);
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.relic-field::placeholder {
+  color: rgba(242, 242, 242, 0.42);
+}
+
+.relic-field:focus {
+  border-color: var(--relic-input-border-focus);
+  background-color: rgba(10, 10, 10, 0.88);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+.relic-field[aria-invalid="true"] {
+  border-color: var(--relic-error);
+}
+
+/* Triple-concentric Glisse SegmentedControl: 28px card -> 12px track (36px) -> 9px thumb (30px, 3px inset) */
+.relic-segmented.lg-segmented,
+.relic-segmented.lg-segmented[data-size] {
+  --lg-control-size: 36px;
+  --lg-tab-height: 36px;
+  --lg-tab-inset: 0px;
+  --lg-thumb-inset: 3px;
+  width: 100%;
+  height: 36px;
+  border-radius: var(--radius-control);
+}
+
+.relic-segmented > .lg-tab-bar-glass.lg-glass {
+  background-color: rgba(12, 12, 12, 0.72);
+  background-image: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+.relic-segmented .lg-tab-lens,
+.relic-segmented .lg-tab-tint,
+.relic-segmented .lg-segmented-thumb {
+  border-radius: var(--radius-thumb);
+}
+
+.relic-segmented .lg-segmented-thumb {
+  background-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.relic-segmented .lg-tab,
+.relic-segmented .lg-tab-copy {
+  height: 36px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+/* Override Glisse's text-box: trim-both cap alphabetic which shifts icon+text flex labels ~2.3px upward */
+.relic-segmented .lg-tab-text {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-box: normal;
+  line-height: 1;
+}
+
+/* Compact 3-segment control inside Capture -> Type tab so it fits cleanly beside Add specimen */
+.relic-segmented-compact.lg-segmented,
+.relic-segmented-compact.lg-segmented[data-size] {
+  --lg-tab-width: 66px;
+  width: auto;
+}
+
+/* High-contrast monochrome primary filled action (16.9:1 contrast: #111111 ink on solid #F2F2F2 fill) */
+.lg-button[data-variant="filled"] {
+  --lg-button-fill: #F2F2F2;
+  background-color: #F2F2F2 !important;
+  color: #111111 !important;
+  font-weight: 500;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 1px 2px rgba(0, 0, 0, 0.36);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lg-button[data-variant="filled"]:not(:disabled):hover {
+    background-color: #FFFFFF !important;
+    color: #0C0C0C !important;
+  }
+}
+
+.lg-button[data-variant="filled"]:not(:disabled):active {
+  background-color: #DCDCDC !important;
+}
+
+/* Concentric 12px primary CTA when placed inside a 28px/16px card */
+.relic-card-cta.lg-button {
+  height: 36px;
+  border-radius: var(--radius-control);
+  padding-inline: 14px;
+  font-size: 13px;
+}
+
+/* Subtle interactive press feedback for non-Glass utility rows inside popovers & inspector */
+.relic-btn {
+  -webkit-tap-highlight-color: transparent;
+  border: 1px solid transparent;
+  transition-property: transform, background-color, color, border-color, box-shadow;
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-out);
+}
+
+.relic-btn:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+.relic-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .relic-btn:not(:disabled):hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: var(--relic-text-primary);
+  }
+}
+
+/* Origin-aware subtle enter transition via @starting-style */
+.relic-enter {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition-property: opacity, transform;
+  transition-duration: var(--dur-enter);
+  transition-timing-function: var(--ease-out);
+}
+
+@starting-style {
+  .relic-enter {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+}
+
+/* Hide native OS scrollbars across the entire product by default */
+*:not(.relic-scroll) {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*:not(.relic-scroll)::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Intentional scroll containers (inspector body, multi-line notes): whisper-thin 3px hairline */
+.relic-scroll {
+  overscroll-behavior: contain;
+}
+
+.relic-scroll::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+
+.relic-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.relic-scroll::-webkit-scrollbar-track,
+.relic-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.relic-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+}
+
+.relic-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.relic-scroll::-webkit-scrollbar-thumb:active {
+  background: rgba(255, 255, 255, 0.42);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .relic-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+}
+
+/* High contrast mode support */
+@media (prefers-contrast: more) {
+  :root,
+  [data-theme="dark"] {
+    --relic-input-border: rgba(255, 255, 255, 0.45);
+    --relic-card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+  }
+}
+
+/* Forced colors support */
+@media (forced-colors: active) {
+  .relic-glass-card.lg-glass {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Reduced motion: remove travel, scale entrance, inertia; preserve gentle opacity cross-fade */
+@media (prefers-reduced-motion: reduce) {
+  .relic-enter {
+    transition-property: opacity;
+    transition-duration: 120ms;
+    transform: none !important;
+  }
+
+  @starting-style {
+    .relic-enter {
+      opacity: 0;
+      transform: none;
+    }
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

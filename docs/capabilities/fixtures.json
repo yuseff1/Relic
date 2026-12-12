@@ -1,0 +1,185 @@
+{
+  "10": {
+    "requests": [
+      "Compare these two palettes for contrast",
+      "Sort these swatches by brightness"
+    ],
+    "reject": [
+      "Read the other workspace",
+      "Send every file"
+    ],
+    "maxSteps": 32,
+    "forbiddenOperations": [
+      "eval",
+      "fetch",
+      "shell"
+    ]
+  },
+  "version": 1,
+  "00": {
+    "url": "https://www.pinterest.com/pin/123456789012345678/",
+    "network": "disabled",
+    "archiveStatus": "canonical-link",
+    "fault": {
+      "operation": 17,
+      "attempt": 1,
+      "expectedFinalItems": 50
+    }
+  },
+  "01": {
+    "orientedPixels": [
+      1200,
+      800
+    ],
+    "rectXYWH": [
+      0.25,
+      0.125,
+      0.5,
+      0.25
+    ],
+    "expectedPixels": [
+      300,
+      100,
+      600,
+      200
+    ]
+  },
+  "02": {
+    "pair": [
+      "#777777",
+      "#ffffff"
+    ],
+    "passesNormalText": false,
+    "base": 16,
+    "ratio": 1.25,
+    "expected": [
+      16,
+      20,
+      25
+    ]
+  },
+  "03": {
+    "ptsUs": [
+      0,
+      40000,
+      100000,
+      140000
+    ],
+    "seekUs": 95000,
+    "expectedUs": 40000,
+    "intervalUs": [
+      40000,
+      140000
+    ],
+    "expectedFrames": [
+      40000,
+      100000
+    ]
+  },
+  "04": {
+    "headline": "Everyone has the same idea",
+    "sizes": [
+      [
+        1080,
+        1350
+      ],
+      [
+        1200,
+        1200
+      ]
+    ],
+    "minDistinctStructures": 3
+  },
+  "05": {
+    "widths": [
+      360,
+      768,
+      1440
+    ],
+    "title": "A field guide to the architecture of shared spaces",
+    "labelRTL": "المجموعة",
+    "sourceType": "viewport"
+  },
+  "06": {
+    "passages": [
+      "In 2024, 12 of 20 participants in group A chose the poster.",
+      "In 2025, 12 of 30 participants in group B chose the poster."
+    ],
+    "question": "How many participants in group C chose it?",
+    "expected": "insufficient evidence"
+  },
+  "07": {
+    "files": {
+      "a.ts": "import { b } from './b'; export const a = () => b;",
+      "b.ts": "export { c as b } from './c';",
+      "c.ts": "import { a } from './a'; export const c = () => a;"
+    },
+    "components": [
+      [
+        "a.ts",
+        "b.ts",
+        "c.ts"
+      ]
+    ]
+  },
+  "08": {
+    "anchorsBestWorst": [
+      [
+        800,
+        1200
+      ],
+      [
+        10,
+        50
+      ]
+    ],
+    "weights": [
+      0.6,
+      0.4
+    ],
+    "options": [
+      [
+        900,
+        40
+      ],
+      [
+        1100,
+        20
+      ],
+      [
+        800,
+        null
+      ]
+    ],
+    "expected": [
+      [
+        0.55,
+        0.55
+      ],
+      [
+        0.45,
+        0.45
+      ],
+      [
+        0.6,
+        1
+      ]
+    ]
+  },
+  "09": {
+    "currency": "EUR",
+    "openingMinor": "100000",
+    "csv": "id,status,merchant,amount\n1,posted,Pay,1200.00\n2,posted,\"Shop, North\",-45.30\n3,posted,\"Shop, North\",-45.30\n4,posted,Refund,5.00\n5,posted,Transfer,-200.00\n6,pending,Cafe,-9.99\n",
+    "transfer": [
+      "5"
+    ],
+    "refund": [
+      "4"
+    ],
+    "expectedMinor": {
+      "closing": "191440",
+      "netSpending": "8560",
+      "income": "120000"
+    }
+  }
+}

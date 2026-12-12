@@ -2,7 +2,7 @@
 
 A local-first canvas for the things you want to see again.
 
-This repository contains the project instructions and skills. Application development has not started.
+Relic runs as a React and Vite application. See the [capability roadmap](docs/capabilities/README.md), [agent build loop](docs/capabilities/LOOP.md) and [progress tracker](docs/capabilities/PROGRESS.md) for the next implementation steps.
 
 - [Master prompt](MASTER_PROMPT.md) · the original 22 sections
 - [Agent rules](AGENTS.md) · required workflow and design corrections

@@ -30,7 +30,7 @@ for (const topic of ['ui','typography','colors','accessibility','layout','writin
 const skip = new Set(['.git','.agents','node_modules','dist','build','.next','coverage','target','.vite'])
 const stock = /["'](?:lucide(?:-[\w-]+)?|@(?:lucide|heroicons|phosphor-icons|tabler|fortawesome)\/[^"']+|@mui\/icons-material|react-icons|phosphor-react|@iconify\/react)(?:\/[^"']*)?["']/i
 function inspect(dir) {
-  for (const file of readdirSync(dir, {withFileTypes: true})) {
+  for (const file of readdirSync(join(root, dir), {withFileTypes: true})) {
     if (file.isSymbolicLink() || skip.has(file.name)) continue
     const path = join(dir, file.name)
     if (file.isDirectory()) inspect(path)

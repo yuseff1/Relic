@@ -1,9 +1,4 @@
 import type { ReferenceItem, Workspace } from '../types/relic';
-import brutalistConcreteImg from '../assets/images/fixture_brutalist_concrete_1797085448728.jpg';
-import swissPosterImg from '../assets/images/fixture_swiss_poster_1797085447037.jpg';
-import editorialFashionImg from '../assets/images/fixture_editorial_fashion_1797085449585.jpg';
-import industrialAudioImg from '../assets/images/fixture_industrial_audio_1797085448962.jpg';
-import websiteEditorialImg from '../assets/images/fixture_website_editorial_1797085448215.jpg';
 
 export const DEMO_WORKSPACE_ID = 'demo-studio-fixtures';
 
@@ -14,19 +9,47 @@ export function createDemoWorkspace(): Workspace {
     name: 'Demo Studio',
     isDemo: true,
     camera: { x: 40, y: 10, z: 0.72 },
+    revision: 0,
     createdAt: now,
     updatedAt: now,
   };
 }
 
+let cachedDemoFixtures: ReferenceItem[] | null = null;
+
 /**
- * Curated mixed-media fixtures strictly isolated from the user's private library.
- * Used for evaluating visual composition across photography, Swiss posters, websites,
- * typography specimens, editorial essays, and scrubbable video timelines.
+ * Lazy-loads the 5 Demo Studio JPEGs (~3.96 MB) via dynamic import() ONLY when
+ * Demo Studio is opened (`?demo=1` or Workspace menu), keeping 0 kB of demo media
+ * in the initial canvas boot chunk (INV-024).
  */
-export function createDemoFixtures(): ReferenceItem[] {
+export async function loadDemoFixtures(): Promise<ReferenceItem[]> {
+  if (cachedDemoFixtures) {
+    return cachedDemoFixtures.map((it) => ({
+      ...it,
+      tags: [...it.tags],
+      provenance: { ...it.provenance },
+      typography: it.typography ? { ...it.typography } : undefined,
+      article: it.article ? { ...it.article } : undefined,
+      video: it.video ? { ...it.video } : undefined,
+    }));
+  }
+
+  const [
+    { default: brutalistConcreteImg },
+    { default: swissPosterImg },
+    { default: editorialFashionImg },
+    { default: industrialAudioImg },
+    { default: websiteEditorialImg },
+  ] = await Promise.all([
+    import('../assets/images/fixture_brutalist_concrete_1797085448728.jpg'),
+    import('../assets/images/fixture_swiss_poster_1797085447037.jpg'),
+    import('../assets/images/fixture_editorial_fashion_1797085449585.jpg'),
+    import('../assets/images/fixture_industrial_audio_1797085448962.jpg'),
+    import('../assets/images/fixture_website_editorial_1797085448215.jpg'),
+  ]);
+
   const base = 1735689600000;
-  return [
+  cachedDemoFixtures = [
     {
       id: 'demo-brutalist',
       workspaceId: DEMO_WORKSPACE_ID,
@@ -256,4 +279,6 @@ export function createDemoFixtures(): ReferenceItem[] {
       updatedAt: base + 8000,
     },
   ];
+
+  return loadDemoFixtures();
 }

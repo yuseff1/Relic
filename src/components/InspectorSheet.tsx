@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Glass } from 'glisse';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Glass } from './RelicPrimitives';
 import type { ReferenceItem } from '../types/relic';
 import { formatByteSize, formatTimecode } from '../core/capture';
 import {
@@ -27,8 +27,10 @@ interface InspectorSheetProps {
   resolveAssetBlob: (assetId: string) => Promise<Blob | null>;
   onClose: () => void;
   onUpdate: (id: string, patch: Partial<ReferenceItem>) => void;
+  onFlushEdits?: () => void;
   onDelete: (id: string) => void;
   onExtractFrame: (parentVideo: ReferenceItem, blob: Blob, timeSec: number, width: number, height: number) => void;
+  onFetchPreview?: (item: ReferenceItem) => Promise<void>;
   onFocusItem: (id: string) => void;
 }
 
@@ -38,8 +40,10 @@ export function InspectorSheet({
   resolveAssetBlob,
   onClose,
   onUpdate,
+  onFlushEdits,
   onDelete,
   onExtractFrame,
+  onFetchPreview,
   onFocusItem,
 }: InspectorSheetProps) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -47,10 +51,15 @@ export function InspectorSheet({
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
   const [extracting, setExtracting] = useState(false);
+  const [fetchingPreview, setFetchingPreview] = useState(false);
+  const [canScrollMore, setCanScrollMore] = useState(false);
 
   const syntheticCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const sheetRef = useRef<HTMLElement | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   // Resolve local IndexedDB asset URL for full-res inspection
   useEffect(() => {
@@ -79,12 +88,67 @@ export function InspectorSheet({
     setPlayheadSec(item?.video?.currentPreviewSec ?? 0);
   }, [item?.id, item?.video?.currentPreviewSec]);
 
-  // Move focus cleanly to inspector dialog container on open without highlighting the close button
+  const restoreFocusOnClose = useCallback(() => {
+    const prev = previousFocusRef.current;
+    previousFocusRef.current = null;
+    requestAnimationFrame(() => {
+      if (prev && prev.isConnected && prev !== document.body && !sheetRef.current?.contains(prev)) {
+        prev.focus({ preventScroll: true });
+        return;
+      }
+      const inspectBtn = document.querySelector<HTMLElement>('[data-testid="selection-inspect"]');
+      if (inspectBtn) {
+        inspectBtn.focus({ preventScroll: true });
+        return;
+      }
+      const canvasEl = document.querySelector<HTMLElement>('[data-testid="relic-canvas"]');
+      canvasEl?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  // Capture invoking element on open and restore deterministic focus on close (UI-04, never BODY)
   useEffect(() => {
-    if (item) {
+    if (item && !wasOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      wasOpenRef.current = true;
       sheetRef.current?.focus({ preventScroll: true });
+    } else if (!item && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      restoreFocusOnClose();
     }
-  }, [item?.id]);
+  }, [item, restoreFocusOnClose]);
+
+  useEffect(() => {
+    return () => {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        restoreFocusOnClose();
+      }
+    };
+  }, [restoreFocusOnClose]);
+
+  // Track bottom overflow for subtle scroll-fade cue (UI-09)
+  const syncScrollCue = useCallback(() => {
+    const el = scrollBodyRef.current;
+    if (!el) {
+      setCanScrollMore(false);
+      return;
+    }
+    setCanScrollMore(el.scrollHeight - el.scrollTop - el.clientHeight > 10);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollBodyRef.current;
+    if (!item || !el) {
+      setCanScrollMore(false);
+      return;
+    }
+    syncScrollCue();
+    const ro = new ResizeObserver(syncScrollCue);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [item?.id, item?.tags.length, item?.note.length, syncScrollCue]);
 
   // Synthetic video playback & canvas rendering loop
   useEffect(() => {
@@ -215,6 +279,7 @@ export function InspectorSheet({
       ref={sheetRef}
       tabIndex={-1}
       role="dialog"
+      aria-modal="false"
       aria-label={`Inspect ${item.title}`}
       data-testid="inspector-sheet"
       style={{
@@ -223,11 +288,11 @@ export function InspectorSheet({
         bottom: 'calc(var(--edge-inset) + 58px + env(safe-area-inset-bottom, 0px))',
         transformOrigin: 'right center',
       }}
-      className="relic-enter fixed z-30 flex w-[min(404px,calc(100vw-32px))] flex-col outline-none"
+      className="relic-enter fixed z-30 flex w-[min(352px,calc(100vw-32px))] flex-col outline-none"
     >
       <Glass
         variant="regular"
-        className="relic-glass-card flex h-full w-full flex-col overflow-hidden text-[#F2F2F2]"
+        className="relic-glass-card relic-inspector-card relative flex h-full w-full flex-col overflow-hidden text-[#F2F2F2]"
       >
         {/* Top bar */}
         <div
@@ -278,7 +343,11 @@ export function InspectorSheet({
         </div>
 
         {/* Scrollable interior */}
-        <div className="relic-scroll flex-1 overflow-y-auto px-4 pt-4 pb-5">
+        <div
+          ref={scrollBodyRef}
+          onScroll={syncScrollCue}
+          className="relic-scroll flex-1 overflow-y-auto px-4 pt-4 pb-6"
+        >
           {/* Media Stage */}
           {item.kind === 'video' ? (
             <div className="mb-4 flex flex-col gap-3">
@@ -482,9 +551,11 @@ export function InspectorSheet({
             </label>
             <input
               id="inspector-title"
+              aria-label="Reference title"
               type="text"
               value={item.title}
               onChange={(e) => onUpdate(item.id, { title: e.target.value })}
+              onBlur={() => onFlushEdits?.()}
               data-testid="inspector-title-input"
               className="w-full rounded-[8px] bg-transparent px-1.5 py-1 -mx-1.5 text-[17px] font-medium leading-6 outline-none focus:bg-black/30"
               style={{ color: 'var(--relic-text-primary)' }}
@@ -530,6 +601,34 @@ export function InspectorSheet({
             )}
           </div>
 
+          {/* Opt-in Preview Fetch for external canonical links (INV-006: zero automatic network calls) */}
+          {item.provenance.archiveStatus === 'canonical-link' &&
+            item.provenance.sourceUrl &&
+            onFetchPreview && (
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-[12px] px-3 py-2.5" style={{ backgroundColor: 'rgba(255, 255, 255, 0.04)', border: '1px solid var(--relic-hairline)' }}>
+                <span className="text-[12px] leading-4" style={{ color: 'var(--relic-text-secondary)' }}>
+                  Saved locally as a link. Fetch preview image only if you want one.
+                </span>
+                <Button
+                  size="sm"
+                  variant="plain"
+                  loading={fetchingPreview}
+                  data-testid="inspector-fetch-preview"
+                  onClick={async () => {
+                    if (fetchingPreview) return;
+                    setFetchingPreview(true);
+                    try {
+                      await onFetchPreview(item);
+                    } finally {
+                      setFetchingPreview(false);
+                    }
+                  }}
+                >
+                  {fetchingPreview ? 'Fetching…' : 'Fetch preview'}
+                </Button>
+              </div>
+            )}
+
           {/* Notes */}
           <div className="mb-4">
             <label
@@ -544,6 +643,7 @@ export function InspectorSheet({
               rows={4}
               value={item.note}
               onChange={(e) => onUpdate(item.id, { note: e.target.value })}
+              onBlur={() => onFlushEdits?.()}
               placeholder="Record why you saved this — typography, light, pacing, structure…"
               data-testid="inspector-note-input"
               className="relic-scroll w-full resize-none rounded-[12px] px-3 py-2 text-[16px] sm:text-[13px] leading-5 outline-none placeholder:text-[#8A8A8A]"
@@ -649,10 +749,13 @@ export function InspectorSheet({
             </div>
           )}
         </div>
+        {canScrollMore && <div className="relic-scroll-fade" aria-hidden="true" />}
       </Glass>
     </aside>
   );
 }
+
+export default InspectorSheet;
 
 function FilmstripCell({
   sec,

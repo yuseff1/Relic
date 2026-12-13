@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Glass } from 'glisse';
+import { Glass } from './RelicPrimitives';
 import type { CameraState, ReferenceItem } from '../types/relic';
 import { CanvasEngine } from '../canvas/CanvasEngine';
 import { extractFirstUrlFromUriList, extractImageUrlFromHtml } from '../core/capture';
@@ -19,9 +19,11 @@ interface CanvasStageProps {
   engineRef: React.MutableRefObject<CanvasEngine | null>;
   onSelect: (ids: string[]) => void;
   onInspect: (id: string) => void;
+  onOpenFolder?: (folderId: string) => void;
   onMoveCommit: (moves: Map<string, { x: number; y: number }>) => void;
   onCameraChange: (cam: CameraState, settled: boolean) => void;
   onSelectionScreenRect: (rect: SelectionScreenRect | null) => void;
+  onInteractionChange?: (kind: 'pan' | 'zoom' | 'drag' | null) => void;
   onDropFiles: (files: FileList, worldPos: { x: number; y: number }) => void;
   onDropUrl: (url: string, worldPos: { x: number; y: number }) => void;
   resolveAssetBlob: (assetId: string) => Promise<Blob | null>;
@@ -35,9 +37,11 @@ export function CanvasStage({
   engineRef,
   onSelect,
   onInspect,
+  onOpenFolder,
   onMoveCommit,
   onCameraChange,
   onSelectionScreenRect,
+  onInteractionChange,
   onDropFiles,
   onDropUrl,
   resolveAssetBlob,
@@ -50,16 +54,20 @@ export function CanvasStage({
   const callbacksRef = useRef({
     onSelect,
     onInspect,
+    onOpenFolder,
     onMoveCommit,
     onCameraChange,
     onSelectionScreenRect,
+    onInteractionChange,
   });
   callbacksRef.current = {
     onSelect,
     onInspect,
+    onOpenFolder,
     onMoveCommit,
     onCameraChange,
     onSelectionScreenRect,
+    onInteractionChange,
   };
 
   useEffect(() => {
@@ -71,12 +79,14 @@ export function CanvasStage({
       {
         onSelect: (ids) => callbacksRef.current.onSelect(ids),
         onInspect: (id) => callbacksRef.current.onInspect(id),
+        onOpenFolder: (folderId) => callbacksRef.current.onOpenFolder?.(folderId),
         onMoveCommit: (moves) => callbacksRef.current.onMoveCommit(moves),
         onCameraChange: (cam, settled) => {
           cameraRef.current = cam;
           callbacksRef.current.onCameraChange(cam, settled);
         },
         onSelectionScreenRect: (rect) => callbacksRef.current.onSelectionScreenRect(rect),
+        onInteractionChange: (kind) => callbacksRef.current.onInteractionChange?.(kind),
       },
       resolveAssetBlob,
     );
@@ -156,8 +166,10 @@ export function CanvasStage({
     >
       <canvas
         ref={canvasElRef}
+        tabIndex={0}
+        role="region"
         data-glisse-backdrop=""
-        className="block h-full w-full"
+        className="block h-full w-full outline-none"
         aria-label="Relic infinite reference canvas"
         data-testid="relic-canvas"
       />

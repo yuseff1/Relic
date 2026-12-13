@@ -1,5 +1,8 @@
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
+import type { IncomingMessage } from 'node:http';
 
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024; // 12 MB
 export const MAX_HTML_BYTES = 512 * 1024; // 512 KB
@@ -242,16 +245,42 @@ export function validateRemoteUrlSyntax(rawUrl: string): { ok: true; url: URL } 
   return { ok: true, url };
 }
 
-async function assertPublicHost(hostname: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export interface DnsAddressRecord {
+  address: string;
+  family: 4 | 6;
+}
+
+export interface SafeFetchDependencies {
+  lookup?: (hostname: string) => Promise<DnsAddressRecord[]>;
+  httpRequest?: typeof http.request;
+  httpsRequest?: typeof https.request;
+}
+
+export interface PinnedHttpResponse {
+  status: number;
+  headers: Headers;
+  stream: IncomingMessage;
+}
+
+async function resolveAndPinPublicHost(
+  hostname: string,
+  lookupFn?: (hostname: string) => Promise<DnsAddressRecord[]>,
+): Promise<{ ok: true; address: string; family: 4 | 6 } | { ok: false; error: string }> {
   const bare = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
-  if (net.isIP(bare)) {
+  const ipVersion = net.isIP(bare);
+  if (ipVersion === 4 || ipVersion === 6) {
     return isPrivateOrReservedIp(bare)
       ? { ok: false, error: 'Private or reserved IP addresses cannot be fetched.' }
-      : { ok: true };
+      : { ok: true, address: bare, family: ipVersion };
   }
 
   try {
-    const records = await dns.lookup(bare, { all: true, verbatim: true });
+    const records: DnsAddressRecord[] = lookupFn
+      ? await lookupFn(bare)
+      : (await dns.lookup(bare, { all: true, verbatim: true })).map((rec) => ({
+          address: rec.address,
+          family: rec.family === 6 ? 6 : 4,
+        }));
     if (records.length === 0) {
       return { ok: false, error: 'Could not resolve host address.' };
     }
@@ -260,7 +289,9 @@ async function assertPublicHost(hostname: string): Promise<{ ok: true } | { ok: 
         return { ok: false, error: 'Host resolves to a private or reserved network address.' };
       }
     }
-    return { ok: true };
+    const pinned = records[0];
+    const family: 4 | 6 = pinned.family === 6 || net.isIP(pinned.address) === 6 ? 6 : 4;
+    return { ok: true, address: pinned.address, family };
   } catch {
     return { ok: false, error: 'Could not reach host.' };
   }
@@ -438,45 +469,129 @@ function decodeHtmlEntities(str: string): string {
     });
 }
 
-async function readStreamWithLimit(
-  body: ReadableStream<Uint8Array> | null,
+async function readNodeStreamWithLimit(
+  stream: IncomingMessage,
   maxBytes: number,
 ): Promise<Uint8Array | null> {
-  if (!body) return null;
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  return new Promise((resolve) => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let settled = false;
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
+    const finish = (value: Uint8Array | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
+    stream.on('data', (chunk: Buffer | Uint8Array | string) => {
+      if (settled) return;
+      const bytes =
+        typeof chunk === 'string'
+          ? new TextEncoder().encode(chunk)
+          : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      total += bytes.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return null;
+        stream.destroy();
+        finish(null);
+        return;
       }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
+      chunks.push(bytes);
+    });
 
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
+    stream.on('end', () => {
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const part of chunks) {
+        out.set(part, offset);
+        offset += part.byteLength;
+      }
+      finish(out);
+    });
+
+    stream.on('error', () => finish(null));
+    stream.on('aborted', () => finish(null));
+  });
 }
 
-async function safeValidatedFetch(
+function executePinnedHttpRequest(
+  url: URL,
+  pinned: { address: string; family: 4 | 6 },
+  acceptHeader: string,
+  deps?: SafeFetchDependencies,
+): Promise<PinnedHttpResponse> {
+  return new Promise((resolve, reject) => {
+    const isHttps = url.protocol === 'https:';
+    const requestFn = isHttps
+      ? deps?.httpsRequest ?? https.request
+      : deps?.httpRequest ?? http.request;
+
+    const bareHost =
+      url.hostname.startsWith('[') && url.hostname.endsWith(']')
+        ? url.hostname.slice(1, -1)
+        : url.hostname;
+
+    const pinnedLookup: http.RequestOptions['lookup'] = (_host, options, callback) => {
+      const wantsAll = typeof options === 'object' && options !== null && Boolean(options.all);
+      if (wantsAll) {
+        (callback as (err: NodeJS.ErrnoException | null, addresses: DnsAddressRecord[]) => void)(
+          null,
+          [{ address: pinned.address, family: pinned.family }],
+        );
+      } else {
+        callback(null, pinned.address, pinned.family);
+      }
+    };
+
+    const reqOptions: https.RequestOptions = {
+      protocol: url.protocol,
+      hostname: bareHost,
+      port: url.port ? Number(url.port) : isHttps ? 443 : 80,
+      path: `${url.pathname}${url.search}`,
+      method: 'GET',
+      lookup: pinnedLookup,
+      headers: {
+        Host: url.host,
+        Accept: acceptHeader,
+        'Accept-Encoding': 'identity',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
+      ...(isHttps && !net.isIP(bareHost) ? { servername: bareHost } : {}),
+    };
+
+    const req = requestFn(reqOptions, (res) => {
+      const headers = new Headers();
+      for (const [key, val] of Object.entries(res.headers)) {
+        if (val === undefined) continue;
+        if (Array.isArray(val)) {
+          for (const v of val) headers.append(key, v);
+        } else {
+          headers.set(key, val);
+        }
+      }
+      resolve({
+        status: res.statusCode ?? 0,
+        headers,
+        stream: res,
+      });
+    });
+
+    req.setTimeout(FETCH_TIMEOUT_MS, () => {
+      req.destroy(new Error('Remote request timed out.'));
+    });
+
+    req.on('error', (err) => reject(err));
+    req.end();
+  });
+}
+
+export async function safeValidatedFetch(
   rawUrl: string,
   acceptHeader: string,
+  deps?: SafeFetchDependencies,
 ): Promise<
-  | { ok: true; response: Response; finalUrl: string }
+  | { ok: true; response: PinnedHttpResponse; finalUrl: string; pinnedAddress: string }
   | { ok: false; status: number; error: string }
 > {
   let currentUrl = rawUrl;
@@ -487,30 +602,22 @@ async function safeValidatedFetch(
       return { ok: false, status: 400, error: syntax.error };
     }
 
-    const hostCheck = await assertPublicHost(syntax.url.hostname);
+    const hostCheck = await resolveAndPinPublicHost(syntax.url.hostname, deps?.lookup);
     if (!hostCheck.ok) {
       return { ok: false, status: 403, error: hostCheck.error };
     }
 
-    let response: Response;
+    let response: PinnedHttpResponse;
     try {
-      response = await fetch(syntax.url.href, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        headers: {
-          Accept: acceptHeader,
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        },
-      });
+      response = await executePinnedHttpRequest(syntax.url, hostCheck, acceptHeader, deps);
     } catch {
       return { ok: false, status: 502, error: 'Could not reach the remote server.' };
     }
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
-      await response.body?.cancel().catch(() => {});
+      response.stream.resume();
+      response.stream.destroy();
       if (!location) {
         return { ok: false, status: 502, error: 'Remote server sent an empty redirect.' };
       }
@@ -522,8 +629,9 @@ async function safeValidatedFetch(
       continue;
     }
 
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+    if (response.status < 200 || response.status >= 300) {
+      response.stream.resume();
+      response.stream.destroy();
       return {
         ok: false,
         status: 502,
@@ -531,7 +639,12 @@ async function safeValidatedFetch(
       };
     }
 
-    return { ok: true, response, finalUrl: syntax.url.href };
+    return {
+      ok: true,
+      response,
+      finalUrl: syntax.url.href,
+      pinnedAddress: hostCheck.address,
+    };
   }
 
   return { ok: false, status: 502, error: 'Too many redirects while fetching link.' };
@@ -539,21 +652,23 @@ async function safeValidatedFetch(
 
 async function fetchImageOnly(
   imageUrl: string,
+  deps?: SafeFetchDependencies,
 ): Promise<{ ok: true; mimeType: string; bytes: Uint8Array; finalUrl: string } | { ok: false }> {
   const fetched = await safeValidatedFetch(
     imageUrl,
     'image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.9,*/*;q=0.1',
+    deps,
   );
   if (!fetched.ok) return { ok: false };
 
   const declared = (fetched.response.headers.get('content-type') || '').toLowerCase();
   const contentLen = Number(fetched.response.headers.get('content-length') || '0');
   if (contentLen > MAX_IMAGE_BYTES) {
-    await fetched.response.body?.cancel().catch(() => {});
+    fetched.response.stream.destroy();
     return { ok: false };
   }
 
-  const bytes = await readStreamWithLimit(fetched.response.body, MAX_IMAGE_BYTES);
+  const bytes = await readNodeStreamWithLimit(fetched.response.stream, MAX_IMAGE_BYTES);
   if (!bytes || bytes.byteLength === 0) return { ok: false };
 
   const verifiedMime = detectSafeImageMime(bytes, declared);
@@ -566,12 +681,16 @@ async function fetchImageOnly(
 
 /**
  * Fetches an external image URL (or extracts & archives a webpage's OpenGraph preview image)
- * with strict SSRF protection, redirect validation, byte caps, and magic-byte verification.
+ * with DNS IP pinning, redirect-hop re-validation, byte caps, and magic-byte verification (INV-007).
  */
-export async function fetchSafeRemoteMedia(rawUrl: string): Promise<SafeMediaFetchResult> {
+export async function fetchSafeRemoteMedia(
+  rawUrl: string,
+  deps?: SafeFetchDependencies,
+): Promise<SafeMediaFetchResult> {
   const fetched = await safeValidatedFetch(
     rawUrl,
     'image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.9,text/html;q=0.7,*/*;q=0.1',
+    deps,
   );
   if (!fetched.ok) {
     return fetched;
@@ -580,15 +699,14 @@ export async function fetchSafeRemoteMedia(rawUrl: string): Promise<SafeMediaFet
   const contentType = (fetched.response.headers.get('content-type') || '').toLowerCase();
   const baseType = contentType.split(';')[0].trim();
 
-  // Case 1: Direct image URL (with or without file extension) or octet-stream image
   if (baseType.startsWith('image/') || baseType === 'application/octet-stream' || !baseType) {
     const contentLen = Number(fetched.response.headers.get('content-length') || '0');
     if (contentLen > MAX_IMAGE_BYTES) {
-      await fetched.response.body?.cancel().catch(() => {});
+      fetched.response.stream.destroy();
       return { ok: false, status: 413, error: 'Image is larger than the 12 MB limit.' };
     }
 
-    const bytes = await readStreamWithLimit(fetched.response.body, MAX_IMAGE_BYTES);
+    const bytes = await readNodeStreamWithLimit(fetched.response.stream, MAX_IMAGE_BYTES);
     if (!bytes) {
       return { ok: false, status: 413, error: 'Image is larger than the 12 MB limit.' };
     }
@@ -607,9 +725,8 @@ export async function fetchSafeRemoteMedia(rawUrl: string): Promise<SafeMediaFet
     return { ok: false, status: 422, error: 'Link did not return a supported image format.' };
   }
 
-  // Case 2: Webpage HTML — inspect OpenGraph / Twitter preview image + real page title
   if (baseType === 'text/html' || baseType === 'application/xhtml+xml') {
-    const htmlBytes = await readStreamWithLimit(fetched.response.body, MAX_HTML_BYTES);
+    const htmlBytes = await readNodeStreamWithLimit(fetched.response.stream, MAX_HTML_BYTES);
     if (!htmlBytes) {
       return { ok: true, resolution: 'webpage-meta', finalUrl: fetched.finalUrl };
     }
@@ -618,7 +735,7 @@ export async function fetchSafeRemoteMedia(rawUrl: string): Promise<SafeMediaFet
     const meta = extractHtmlImageMeta(html, fetched.finalUrl);
 
     if (meta.imageUrl) {
-      const preview = await fetchImageOnly(meta.imageUrl);
+      const preview = await fetchImageOnly(meta.imageUrl, deps);
       if (preview.ok) {
         return {
           ok: true,
@@ -642,7 +759,7 @@ export async function fetchSafeRemoteMedia(rawUrl: string): Promise<SafeMediaFet
     };
   }
 
-  await fetched.response.body?.cancel().catch(() => {});
+  fetched.response.stream.destroy();
   return {
     ok: false,
     status: 422,

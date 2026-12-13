@@ -13,27 +13,33 @@ import { formatTimecode } from '../core/capture';
 import {
   notifyGlassBackdropChanged,
   registerGlassBackdropCanvas,
-} from '../components/liquid-glass';
+} from '../components/liquid-glass/backdrop-bridge';
+import { capabilityRegistry } from '../core/capabilities';
+import {
+  DEFAULT_BITMAP_BUDGET_BYTES,
+  FULL_RES_THRESHOLD_PX,
+  MIPMAP_MD_MAX_DIM,
+  MIPMAP_SM_MAX_DIM,
+  ThumbnailLruCache,
+  isDecodableImageMime,
+  selectMipmapSource,
+  type DecodedBitmapEntry,
+} from './ThumbnailCache';
 
 export interface CanvasEngineCallbacks {
   onSelect: (ids: string[]) => void;
   onInspect: (id: string) => void;
+  onOpenFolder?: (folderId: string) => void;
   onMoveCommit: (moves: Map<string, { x: number; y: number }>) => void;
   onCameraChange: (cam: CameraState, settled: boolean) => void;
   onSelectionScreenRect: (rect: { x: number; y: number; width: number; height: number } | null) => void;
   onHoverChange?: (id: string | null) => void;
+  onInteractionChange?: (kind: 'pan' | 'zoom' | 'drag' | null) => void;
 }
 
-interface DecodedBitmapEntry {
-  sm?: ImageBitmap;
-  md?: ImageBitmap;
-  full: ImageBitmap | HTMLImageElement;
-  lastUsed: number;
-  failed?: boolean;
-}
-
-const MAX_BITMAP_CACHE = 180;
 const MAX_CONCURRENT_DECODES = 8;
+const BACKDROP_THROTTLE_MS = 66; // ~15Hz while moving (UI-06)
+const BACKDROP_SETTLE_MS = 110;
 
 const PALETTE = {
   bg: '#101010',
@@ -56,13 +62,14 @@ export class CanvasEngine {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly callbacks: CanvasEngineCallbacks;
-  private readonly spatial = new SpatialIndex(512);
+  private readonly spatial = new SpatialIndex();
 
   private items: ReferenceItem[] = [];
   private itemById = new Map<string, ReferenceItem>();
   private selectedIds = new Set<string>();
   private matchedIds: Set<string> | null = null; // null = no active search filter
   private itemAlpha = new Map<string, number>();
+  private activeAnimations = new Set<string>();
 
   private cam: CameraState = { ...DEFAULT_CAMERA };
   private aim: CameraState | null = null;
@@ -74,11 +81,15 @@ export class CanvasEngine {
   private rafId = 0;
   private lastTime = 0;
   private lastReportedZoom = -1;
+  private lastBackdropNotifyMs = 0;
+  private backdropSettleTimer: number | null = null;
+  private lastOccupiedRects: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
 
-  // Asset resolution & mipmap cache
+  // Asset resolution & byte-budgeted mipmap cache (INV-011)
   private assetUrlCache = new Map<string, string>();
-  private bitmapCache = new Map<string, DecodedBitmapEntry>();
-  private decodeQueue: Array<{ key: string; url: string }> = [];
+  private bitmapCache = new ThumbnailLruCache(DEFAULT_BITMAP_BUDGET_BYTES);
+  private visibleMediaKeys = new Set<string>();
+  private decodeQueue: Array<{ key: string; url: string; wantsFull: boolean }> = [];
   private decodingInFlight = new Set<string>();
   private activeDecodeCount = 0;
   private resolveAssetBlob?: (assetId: string) => Promise<Blob | null>;
@@ -161,6 +172,10 @@ export class CanvasEngine {
     this.destroyed = true;
     registerGlassBackdropCanvas(null);
     if (this.rafId) cancelAnimationFrame(this.rafId);
+    if (this.backdropSettleTimer !== null) {
+      window.clearTimeout(this.backdropSettleTimer);
+      this.backdropSettleTimer = null;
+    }
     this.resizeObserver.disconnect();
     this.reducedMotionQuery.removeEventListener('change', this.handleMotionChange);
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
@@ -176,13 +191,6 @@ export class CanvasEngine {
       URL.revokeObjectURL(url);
     }
     this.assetUrlCache.clear();
-    for (const entry of this.bitmapCache.values()) {
-      entry.sm?.close?.();
-      entry.md?.close?.();
-      if ('close' in entry.full && typeof entry.full.close === 'function') {
-        entry.full.close();
-      }
-    }
     this.bitmapCache.clear();
   }
 
@@ -190,12 +198,23 @@ export class CanvasEngine {
     this.items = items;
     this.itemById.clear();
     for (let i = 0; i < items.length; i++) {
-      this.itemById.set(items[i].id, items[i]);
-      if (!this.itemAlpha.has(items[i].id)) {
-        this.itemAlpha.set(items[i].id, 1);
+      const id = items[i].id;
+      this.itemById.set(id, items[i]);
+      if (!this.itemAlpha.has(id)) {
+        const targetA = !this.matchedIds || this.matchedIds.has(id) ? 1 : 0.14;
+        this.itemAlpha.set(id, targetA);
       }
     }
-    this.spatial.rebuild(items);
+    if (this.itemAlpha.size > items.length) {
+      for (const id of [...this.itemAlpha.keys()]) {
+        if (!this.itemById.has(id)) {
+          this.itemAlpha.delete(id);
+          this.activeAnimations.delete(id);
+        }
+      }
+    }
+    // Incremental O(K log N) R-tree sync (INV-011)
+    this.spatial.sync(items);
     this.emitSelectionBounds();
     this.markDirty();
   }
@@ -208,6 +227,34 @@ export class CanvasEngine {
 
   setSearchMatchIds(ids: Set<string> | null): void {
     this.matchedIds = ids;
+    this.activeAnimations.clear();
+
+    if (this.reducedMotion || this.items.length > 800) {
+      // Instant update for reduced motion or huge boards; animate only visible items when large
+      this.itemAlpha.clear();
+      if (!this.reducedMotion && this.items.length > 800) {
+        const visible = this.getVisibleItems(80);
+        for (let i = 0; i < visible.length; i++) {
+          const it = visible[i];
+          const targetA = !ids || ids.has(it.id) ? 1 : 0.14;
+          const prevA = targetA === 1 ? 0.14 : 1;
+          this.itemAlpha.set(it.id, prevA);
+          this.activeAnimations.add(it.id);
+        }
+      }
+    } else {
+      for (let i = 0; i < this.items.length; i++) {
+        const id = this.items[i].id;
+        const targetA = !ids || ids.has(id) ? 1 : 0.14;
+        const currentA = this.itemAlpha.get(id) ?? 1;
+        if (Math.abs(targetA - currentA) > 0.005) {
+          this.activeAnimations.add(id);
+        } else {
+          this.itemAlpha.set(id, targetA);
+        }
+      }
+    }
+
     this.markDirty();
   }
 
@@ -274,11 +321,22 @@ export class CanvasEngine {
 
   private handleResize = () => {
     const rect = this.canvas.getBoundingClientRect();
+    const prevVw = this.vw;
+    const prevVh = this.vh;
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.vw = Math.max(1, rect.width);
     this.vh = Math.max(1, rect.height);
     this.canvas.width = Math.round(this.vw * this.dpr);
     this.canvas.height = Math.round(this.vh * this.dpr);
+
+    // UI-07: If viewport shrank significantly (e.g. 200% zoom) and all items fell off-screen, re-fit cleanly
+    const shrank = prevVw > 1 && prevVh > 1 && (this.vw < prevVw * 0.85 || this.vh < prevVh * 0.85);
+    if (shrank && this.items.length > 0 && this.getVisibleItems(0).length === 0) {
+      this.aim = null;
+      this.cam = computeFitCamera(this.items, this.vw, this.vh, 0);
+      this.callbacks.onCameraChange({ ...this.cam }, true);
+    }
+
     this.emitSelectionBounds();
     this.markDirty();
   };
@@ -382,6 +440,7 @@ export class CanvasEngine {
       if (this.mode === 'idle' && distPx > 4) {
         if (this.pointerDown.hitItem && !this.spacePressed && this.pointerDown.button === 0) {
           this.mode = 'drag';
+          this.callbacks.onInteractionChange?.('drag');
           this.dragStartPositions.clear();
           this.dragCurrentPositions.clear();
           for (const id of this.selectedIds) {
@@ -398,6 +457,7 @@ export class CanvasEngine {
           this.canvas.style.cursor = 'crosshair';
         } else {
           this.mode = 'pan';
+          this.callbacks.onInteractionChange?.('pan');
           this.canvas.style.cursor = 'grabbing';
         }
       }
@@ -515,6 +575,7 @@ export class CanvasEngine {
     this.updateIdleCursor();
 
     if (endedMode === 'drag') {
+      this.callbacks.onInteractionChange?.(null);
       const moves = new Map<string, { x: number; y: number }>();
       let changed = false;
       for (const [id, pos] of this.dragCurrentPositions) {
@@ -535,6 +596,7 @@ export class CanvasEngine {
     }
 
     if (endedMode === 'pan') {
+      this.callbacks.onInteractionChange?.(null);
       this.callbacks.onCameraChange({ ...this.cam }, true);
       this.emitSelectionBounds();
       this.markDirty();
@@ -552,7 +614,11 @@ export class CanvasEngine {
       const now = performance.now();
       if (this.lastClick && this.lastClick.id === down.hitItem.id && now - this.lastClick.time < 340) {
         this.lastClick = null;
-        this.callbacks.onInspect(down.hitItem.id);
+        if (down.hitItem.kind === 'folder' && down.hitItem.folderPortal?.targetFolderId && this.callbacks.onOpenFolder) {
+          this.callbacks.onOpenFolder(down.hitItem.folderPortal.targetFolderId);
+        } else {
+          this.callbacks.onInspect(down.hitItem.id);
+        }
       } else {
         this.lastClick = { id: down.hitItem.id, time: now };
       }
@@ -693,18 +759,24 @@ export class CanvasEngine {
       this.emitSelectionBounds();
     }
 
-    // Smooth search-filter crossfade alpha (inspired by stackedlol/canvas)
-    const fadeSpeed = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 14);
-    for (let i = 0; i < this.items.length; i++) {
-      const it = this.items[i];
-      const targetA = !this.matchedIds || this.matchedIds.has(it.id) ? 1 : 0.14;
-      const currentA = this.itemAlpha.get(it.id) ?? 1;
-      if (Math.abs(targetA - currentA) > 0.005) {
-        const nextA = currentA + (targetA - currentA) * fadeSpeed;
-        this.itemAlpha.set(it.id, nextA);
-        busy = true;
-      } else if (currentA !== targetA) {
-        this.itemAlpha.set(it.id, targetA);
+    // O(activeAnimations) search-filter crossfade (INV-011: zero O(N) loop when idle)
+    if (this.activeAnimations.size > 0) {
+      const fadeSpeed = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 14);
+      for (const id of [...this.activeAnimations]) {
+        if (!this.itemById.has(id)) {
+          this.activeAnimations.delete(id);
+          continue;
+        }
+        const targetA = !this.matchedIds || this.matchedIds.has(id) ? 1 : 0.14;
+        const currentA = this.itemAlpha.get(id) ?? 1;
+        if (Math.abs(targetA - currentA) > 0.005) {
+          const nextA = currentA + (targetA - currentA) * fadeSpeed;
+          this.itemAlpha.set(id, nextA);
+          busy = true;
+        } else {
+          this.itemAlpha.set(id, targetA);
+          this.activeAnimations.delete(id);
+        }
       }
     }
 
@@ -785,41 +857,62 @@ export class CanvasEngine {
     g.restore();
   }
 
+  /**
+   * INV-009: Video items NEVER pass their video `assetId` to image decoders; only `posterAssetId` or `thumbAssetId`.
+   */
+  private getPreviewAssetId(item: ReferenceItem): string | null {
+    if (item.kind === 'video') {
+      return item.posterAssetId ?? item.thumbAssetId ?? null;
+    }
+    return item.assetId ?? item.thumbAssetId ?? null;
+  }
+
   private getMediaKey(item: ReferenceItem): string | null {
     if (item.fixtureSrc) return `fixture:${item.fixtureSrc}`;
-    if (item.assetId) return `asset:${item.assetId}`;
+    const previewAssetId = this.getPreviewAssetId(item);
+    if (previewAssetId) return `asset:${previewAssetId}`;
     return null;
   }
 
-  private resolveBitmap(item: ReferenceItem): DecodedBitmapEntry | null {
+  private resolveBitmap(item: ReferenceItem, screenWidthPx: number): DecodedBitmapEntry | null {
     const key = this.getMediaKey(item);
     if (!key) return null;
 
+    const wantsFull = screenWidthPx > FULL_RES_THRESHOLD_PX;
     const cached = this.bitmapCache.get(key);
     if (cached) {
-      cached.lastUsed = performance.now();
+      // Lazy full-res upgrade only when zoomed past 480px screen width
+      if (wantsFull && !cached.full && !cached.failed) {
+        const url = item.fixtureSrc ?? (this.getPreviewAssetId(item) ? this.assetUrlCache.get(this.getPreviewAssetId(item)!) : undefined);
+        if (url) {
+          this.enqueueDecode(key, url, true);
+        }
+      }
       return cached;
     }
 
     if (item.fixtureSrc) {
-      this.enqueueDecode(key, item.fixtureSrc);
+      this.enqueueDecode(key, item.fixtureSrc, wantsFull);
       return null;
     }
 
-    if (item.assetId) {
-      const existingUrl = this.assetUrlCache.get(item.assetId);
+    const previewAssetId = this.getPreviewAssetId(item);
+    if (previewAssetId) {
+      const existingUrl = this.assetUrlCache.get(previewAssetId);
       if (existingUrl) {
-        this.enqueueDecode(key, existingUrl);
-      } else if (this.resolveAssetBlob && !this.pendingAssetFetches.has(item.assetId)) {
-        const aid = item.assetId;
+        this.enqueueDecode(key, existingUrl, wantsFull);
+      } else if (this.resolveAssetBlob && !this.pendingAssetFetches.has(previewAssetId)) {
+        const aid = previewAssetId;
         this.pendingAssetFetches.add(aid);
         this.resolveAssetBlob(aid)
           .then((blob) => {
             this.pendingAssetFetches.delete(aid);
             if (!blob || this.destroyed) return;
+            // INV-009: Guard against passing non-image blobs (e.g. video/mp4) into <img>/createImageBitmap
+            if (!isDecodableImageMime(blob.type)) return;
             const url = URL.createObjectURL(blob);
             this.assetUrlCache.set(aid, url);
-            this.enqueueDecode(key, url);
+            this.enqueueDecode(key, url, wantsFull);
           })
           .catch(() => {
             this.pendingAssetFetches.delete(aid);
@@ -830,10 +923,12 @@ export class CanvasEngine {
     return null;
   }
 
-  private enqueueDecode(key: string, url: string): void {
-    if (this.decodingInFlight.has(key) || this.bitmapCache.has(key)) return;
+  private enqueueDecode(key: string, url: string, wantsFull: boolean): void {
+    const existing = this.bitmapCache.get(key);
+    if (existing && (!wantsFull || existing.full || existing.failed)) return;
+    if (this.decodingInFlight.has(key)) return;
     this.decodingInFlight.add(key);
-    this.decodeQueue.push({ key, url });
+    this.decodeQueue.push({ key, url, wantsFull });
     this.pumpDecodeQueue();
   }
 
@@ -846,46 +941,81 @@ export class CanvasEngine {
       img.referrerPolicy = 'no-referrer';
       img.onload = async () => {
         if (this.destroyed) return;
-        const entry: DecodedBitmapEntry = {
-          full: img,
-          lastUsed: performance.now(),
-        };
+        const nw = img.naturalWidth || 1;
+        const nh = img.naturalHeight || 1;
+        const prev = this.bitmapCache.get(job.key);
+
+        let sm = prev?.sm;
+        let md = prev?.md;
+        let full = prev?.full;
+
         try {
-          const nw = img.naturalWidth || 1;
-          const nh = img.naturalHeight || 1;
           if (typeof createImageBitmap === 'function') {
-            if (nw > 180) {
-              entry.sm = await createImageBitmap(img, {
-                resizeWidth: 120,
-                resizeHeight: Math.max(1, Math.round((120 * nh) / nw)),
+            if (!sm && Math.max(nw, nh) > MIPMAP_SM_MAX_DIM) {
+              const scale = MIPMAP_SM_MAX_DIM / Math.max(nw, nh);
+              sm = await createImageBitmap(img, {
+                resizeWidth: Math.max(1, Math.round(nw * scale)),
+                resizeHeight: Math.max(1, Math.round(nh * scale)),
                 resizeQuality: 'high',
               });
             }
-            if (nw > 480) {
-              entry.md = await createImageBitmap(img, {
-                resizeWidth: 360,
-                resizeHeight: Math.max(1, Math.round((360 * nh) / nw)),
-                resizeQuality: 'high',
-              });
+            if (!md) {
+              const maxDim = Math.max(nw, nh);
+              if (maxDim > MIPMAP_MD_MAX_DIM) {
+                const scale = MIPMAP_MD_MAX_DIM / maxDim;
+                md = await createImageBitmap(img, {
+                  resizeWidth: Math.max(1, Math.round(nw * scale)),
+                  resizeHeight: Math.max(1, Math.round(nh * scale)),
+                  resizeQuality: 'high',
+                });
+              } else {
+                md = await createImageBitmap(img);
+              }
             }
-            entry.full = await createImageBitmap(img);
+            // INV-011: Only decode full-resolution bitmap when zoomed past 480px screen width
+            if (job.wantsFull && !full && Math.max(nw, nh) > MIPMAP_MD_MAX_DIM) {
+              full = await createImageBitmap(img);
+            }
+          } else {
+            full = img;
           }
         } catch {
-          entry.full = img;
+          full = img;
         }
-        this.bitmapCache.set(job.key, entry);
-        this.evictOldBitmaps();
+
+        if (!this.destroyed) {
+          this.bitmapCache.set(
+            job.key,
+            {
+              sm,
+              md,
+              full,
+              naturalWidth: nw,
+              naturalHeight: nh,
+              lastUsed: performance.now(),
+            },
+            this.visibleMediaKeys,
+          );
+        }
+
         this.decodingInFlight.delete(job.key);
         this.activeDecodeCount--;
         this.pumpDecodeQueue();
         this.markDirty();
       };
       img.onerror = () => {
-        this.bitmapCache.set(job.key, {
-          full: img,
-          lastUsed: performance.now(),
-          failed: true,
-        });
+        if (!this.destroyed) {
+          this.bitmapCache.set(
+            job.key,
+            {
+              naturalWidth: 0,
+              naturalHeight: 0,
+              lastUsed: performance.now(),
+              failed: true,
+            },
+            this.visibleMediaKeys,
+          );
+        }
         this.decodingInFlight.delete(job.key);
         this.activeDecodeCount--;
         this.pumpDecodeQueue();
@@ -895,18 +1025,28 @@ export class CanvasEngine {
     }
   }
 
-  private evictOldBitmaps(): void {
-    if (this.bitmapCache.size <= MAX_BITMAP_CACHE) return;
-    const entries = [...this.bitmapCache.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed);
-    const toRemove = entries.slice(0, this.bitmapCache.size - MAX_BITMAP_CACHE);
-    for (const [k, entry] of toRemove) {
-      entry.sm?.close?.();
-      entry.md?.close?.();
-      if ('close' in entry.full && typeof entry.full.close === 'function') {
-        entry.full.close();
-      }
-      this.bitmapCache.delete(k);
+  private scheduleGlassBackdropNotify(
+    occupied: Array<{ x0: number; y0: number; x1: number; y1: number }>,
+  ): void {
+    this.lastOccupiedRects = occupied;
+    const now = performance.now();
+    const isMoving = this.mode !== 'idle' || this.aim !== null || this.activeAnimations.size > 0;
+
+    if (!isMoving || now - this.lastBackdropNotifyMs >= BACKDROP_THROTTLE_MS) {
+      this.lastBackdropNotifyMs = now;
+      notifyGlassBackdropChanged(occupied);
     }
+
+    // Trailing settle flush ensures final resting glass refraction is pixel-accurate (UI-06)
+    if (this.backdropSettleTimer !== null) {
+      window.clearTimeout(this.backdropSettleTimer);
+    }
+    this.backdropSettleTimer = window.setTimeout(() => {
+      this.backdropSettleTimer = null;
+      if (this.destroyed) return;
+      this.lastBackdropNotifyMs = performance.now();
+      notifyGlassBackdropChanged(this.lastOccupiedRects);
+    }, BACKDROP_SETTLE_MS);
   }
 
   private draw(): void {
@@ -916,6 +1056,11 @@ export class CanvasEngine {
     g.fillRect(0, 0, this.vw, this.vh);
 
     const visible = this.getVisibleItems(80);
+    this.visibleMediaKeys.clear();
+    for (let i = 0; i < visible.length; i++) {
+      const key = this.getMediaKey(visible[i]);
+      if (key) this.visibleMediaKeys.add(key);
+    }
 
     // 1. Subtle relationship threads between extracted video frames and their parent videos
     g.save();
@@ -1036,7 +1181,7 @@ export class CanvasEngine {
         y1: Math.max(this.marqueeRect.y0, this.marqueeRect.y1) + 8,
       });
     }
-    notifyGlassBackdropChanged(occupied);
+    this.scheduleGlassBackdropNotify(occupied);
   }
 
   private drawReference(item: ReferenceItem, isDragging: boolean): void {
@@ -1048,7 +1193,8 @@ export class CanvasEngine {
 
     if (sx > this.vw + 20 || sy > this.vh + 20 || sx + sw < -20 || sy + sh < -20) return;
 
-    const alpha = this.itemAlpha.get(item.id) ?? 1;
+    const defaultAlpha = !this.matchedIds || this.matchedIds.has(item.id) ? 1 : 0.14;
+    const alpha = this.itemAlpha.get(item.id) ?? defaultAlpha;
     const isSelected = this.selectedIds.has(item.id);
     const isHovered = this.hoverId === item.id && this.mode === 'idle';
 
@@ -1060,26 +1206,36 @@ export class CanvasEngine {
     g.save();
     g.globalAlpha = alpha;
 
-    // Media-specific visual presentation (never generic identical boxes)
-    switch (item.kind) {
-      case 'image':
-        this.drawImageItem(item, sx, sy, sw, sh);
-        break;
-      case 'website':
-        this.drawWebsiteItem(item, sx, sy, sw, sh);
-        break;
-      case 'video':
-        this.drawVideoItem(item, sx, sy, sw, sh, isHovered || isSelected);
-        break;
-      case 'typography':
-        this.drawTypographyItem(item, sx, sy, sw, sh);
-        break;
-      case 'article':
-        this.drawArticleItem(item, sx, sy, sw, sh);
-        break;
-      case 'note':
-        this.drawNoteItem(item, sx, sy, sw, sh);
-        break;
+    // Capability plugin tile renderer hook (Phase 00B CapabilityRegistry)
+    const customRenderer = capabilityRegistry.getTileRenderer(item.capabilityType);
+    const handledByCapability = customRenderer
+      ? customRenderer(g, item, { x: sx, y: sy, w: sw, h: sh, zoom: this.cam.z })
+      : false;
+    if (!handledByCapability) {
+      // Media-specific visual presentation (never generic identical boxes)
+      switch (item.kind) {
+        case 'image':
+          this.drawImageItem(item, sx, sy, sw, sh);
+          break;
+        case 'website':
+          this.drawWebsiteItem(item, sx, sy, sw, sh);
+          break;
+        case 'video':
+          this.drawVideoItem(item, sx, sy, sw, sh, isHovered || isSelected);
+          break;
+        case 'typography':
+          this.drawTypographyItem(item, sx, sy, sw, sh);
+          break;
+        case 'article':
+          this.drawArticleItem(item, sx, sy, sw, sh);
+          break;
+        case 'note':
+          this.drawNoteItem(item, sx, sy, sw, sh);
+          break;
+        case 'folder':
+          this.drawFolderItem(item, sx, sy, sw, sh);
+          break;
+      }
     }
 
     // Crisp 1px inset pure-white/10 edge outline for media legibility on #101112
@@ -1112,14 +1268,13 @@ export class CanvasEngine {
 
   private drawImageItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
     const g = this.ctx;
-    const entry = this.resolveBitmap(item);
+    const entry = this.resolveBitmap(item, w);
+    const source = entry ? selectMipmapSource(entry, w) : null;
 
-    if (entry && !entry.failed) {
-      const source =
-        w < 100 && entry.sm ? entry.sm : w < 300 && entry.md ? entry.md : entry.full;
+    if (source) {
       g.imageSmoothingEnabled = true;
       g.imageSmoothingQuality = w > 180 ? 'high' : 'medium';
-      g.drawImage(source, x, y, w, h);
+      g.drawImage(source as CanvasImageSource, x, y, w, h);
     } else {
       // Quiet dark structural placeholder preserving aspect bounds while decoding or if unreachable
       g.fillStyle = PALETTE.placeholder;
@@ -1139,13 +1294,13 @@ export class CanvasEngine {
 
   private drawWebsiteItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
     const g = this.ctx;
-    const entry = this.resolveBitmap(item);
+    const entry = this.resolveBitmap(item, w);
+    const source = entry ? selectMipmapSource(entry, w) : null;
     const hasFooter = h > 80 && this.cam.z >= 0.34;
     const footerH = hasFooter ? Math.min(28, Math.max(20, Math.round(24 * Math.min(1.1, this.cam.z)))) : 0;
     const mediaH = h - footerH;
 
-    if (entry && !entry.failed) {
-      const source = w < 120 && entry.sm ? entry.sm : w < 360 && entry.md ? entry.md : entry.full;
+    if (source) {
       const srcW = source instanceof HTMLImageElement ? source.naturalWidth || source.width : source.width;
       const srcH = source instanceof HTMLImageElement ? source.naturalHeight || source.height : source.height;
       g.imageSmoothingEnabled = true;
@@ -1164,9 +1319,9 @@ export class CanvasEngine {
           sh = srcW / dstRatio;
           sy = (srcH - sh) / 2;
         }
-        g.drawImage(source, sx, sy, sw, sh, x, y, w, mediaH);
+        g.drawImage(source as CanvasImageSource, sx, sy, sw, sh, x, y, w, mediaH);
       } else {
-        g.drawImage(source, x, y, w, mediaH);
+        g.drawImage(source as CanvasImageSource, x, y, w, mediaH);
       }
     } else {
       // Honest canonical link specimen when remote webpage cannot be fetched locally via CORS
@@ -1273,12 +1428,21 @@ export class CanvasEngine {
       g.imageSmoothingQuality = 'high';
       g.drawImage(cached.canvas, x, y, w, h);
     } else {
-      const entry = this.resolveBitmap(item);
-      if (entry && !entry.failed) {
-        g.drawImage(entry.full, x, y, w, h);
+      const entry = this.resolveBitmap(item, w);
+      const source = entry ? selectMipmapSource(entry, w) : null;
+      if (source) {
+        g.imageSmoothingEnabled = true;
+        g.imageSmoothingQuality = w > 180 ? 'high' : 'medium';
+        g.drawImage(source as CanvasImageSource, x, y, w, h);
       } else {
         g.fillStyle = PALETTE.placeholder;
         g.fillRect(x, y, w, h);
+        if (w > 90 && h > 54) {
+          g.fillStyle = PALETTE.textMuted;
+          g.font = `400 ${clampFont(12 * this.cam.z, 10, 13)}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+          const label = item.title || 'Saved video';
+          g.fillText(truncateText(g, label, w - 24), x + 12, y + h / 2 + 4);
+        }
       }
     }
 
@@ -1452,11 +1616,57 @@ export class CanvasEngine {
         g,
         item.note,
         x + pad,
-        nextY + Math.round(10 * scale),
+        nextY + bodyPx + Math.round(10 * scale),
         w - pad * 2,
         bodyPx * 1.5,
         5,
       );
+    }
+  }
+
+  private drawFolderItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
+    const g = this.ctx;
+    // Matte darkroom spatial folder portal: subtle upper tab band + monochrome interior
+    g.fillStyle = '#141414';
+    g.fillRect(x, y, w, h);
+
+    const tabH = Math.max(8, Math.min(26, Math.round(h * 0.13)));
+    const tabW = Math.max(36, Math.round(w * 0.42));
+    g.fillStyle = '#1D1D1D';
+    g.fillRect(x, y, tabW, tabH);
+    g.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    g.fillRect(x, y + tabH, w, 1);
+
+    if (w < 54 || h < 40) return;
+
+    const pad = Math.max(12, Math.min(24, w * 0.075));
+    const scale = Math.min(1.25, Math.max(0.5, w / 300));
+    const kickerPx = Math.max(9, Math.round(10.5 * scale));
+    g.fillStyle = PALETTE.textMuted;
+    g.font = `500 ${kickerPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+    const count = item.folderPortal?.itemCount;
+    const kicker = typeof count === 'number' && count > 0 ? `Folder · ${count}` : 'Folder';
+    g.fillText(truncateText(g, kicker, tabW - pad), x + pad, y + Math.round(tabH * 0.72));
+
+    const titlePx = Math.max(12, Math.round(17 * scale));
+    g.fillStyle = PALETTE.textPrimary;
+    g.font = `500 ${titlePx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+    const nextY = drawWrappedLines(
+      g,
+      item.title,
+      x + pad,
+      y + tabH + pad + titlePx,
+      w - pad * 2,
+      titlePx * 1.28,
+      2,
+    );
+
+    if (h > 105) {
+      const subPx = Math.max(10, Math.round(12 * scale));
+      g.fillStyle = PALETTE.textSecondary;
+      g.font = `400 ${subPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+      const summary = item.folderPortal?.summary || item.note || 'Double-click to enter canvas';
+      drawWrappedLines(g, summary, x + pad, nextY + subPx + Math.round(10 * scale), w - pad * 2, subPx * 1.45, 2);
     }
   }
 

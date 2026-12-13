@@ -340,3 +340,24 @@ export function WarningIcon({ size = 16, ...rest }: RelicIconProps) {
     </svg>
   );
 }
+
+export function FolderIcon({ size = 18, active = false, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path
+        d="M3.25 6.25A1.5 1.5 0 0 1 4.75 4.75h3.5l1.5 1.75h5.5a1.5 1.5 0 0 1 1.5 1.5v6.25a1.5 1.5 0 0 1-1.5 1.5H4.75a1.5 1.5 0 0 1-1.5-1.5V6.25Z"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.14 : 0}
+      />
+    </svg>
+  );
+}
+
+export function ChevronLeftIcon({ size = 16, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M12.25 5.75 8 10l4.25 4.25" />
+    </svg>
+  );
+}
+

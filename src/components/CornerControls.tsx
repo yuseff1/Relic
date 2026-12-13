@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Glass, SegmentedControl } from 'glisse';
-import type { Workspace } from '../types/relic';
+import { Button, Glass } from './RelicPrimitives';
+import type { SpatialFolder, Workspace } from '../types/relic';
+import { GlassButton } from './liquid-glass/glass-button';
 import {
-  GlassButton,
   GlassButtonGroup,
   GlassButtonGroupItem,
   GlassButtonGroupSeparator,
-} from './liquid-glass';
+} from './liquid-glass/glass-button-group';
 import {
   ArrangeIcon,
   CaptureIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   CloseIcon,
   ExportIcon,
   FitIcon,
+  FolderIcon,
   ImageIcon,
   ImportIcon,
   KeyboardIcon,
@@ -32,6 +34,7 @@ interface CornerControlsProps {
   workspaces: Workspace[];
   activeWorkspace: Workspace;
   demoWorkspace: Workspace;
+  folderPath: SpatialFolder[];
   itemCount: number;
   zoomPercent: number;
   canUndo: boolean;
@@ -41,6 +44,8 @@ interface CornerControlsProps {
   onCaptureOpenChange: (open: boolean) => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onCreateWorkspace: (name: string) => void;
+  onNavigateUp: () => void;
+  onCreateFolder: (name: string, description?: string) => void;
   onUndo: () => void;
   onRedo: () => void;
   onTidyArrange: () => void;
@@ -56,12 +61,13 @@ interface CornerControlsProps {
   onImportLibrary: (file: File) => void;
 }
 
-type CaptureTab = 'link' | 'file' | 'note' | 'type';
+type CaptureTab = 'link' | 'file' | 'note' | 'type' | 'folder';
 
 export function CornerControls({
   workspaces,
   activeWorkspace,
   demoWorkspace,
+  folderPath,
   itemCount,
   zoomPercent,
   canUndo,
@@ -71,6 +77,8 @@ export function CornerControls({
   onCaptureOpenChange,
   onSelectWorkspace,
   onCreateWorkspace,
+  onNavigateUp,
+  onCreateFolder,
   onUndo,
   onRedo,
   onTidyArrange,
@@ -95,6 +103,8 @@ export function CornerControls({
   const [urlError, setUrlError] = useState('');
   const [noteTitle, setNoteTitle] = useState('');
   const [noteBody, setNoteBody] = useState('');
+  const [folderName, setFolderName] = useState('');
+  const [folderDesc, setFolderDesc] = useState('');
   const [typeFamily, setTypeFamily] = useState('Neue Haas Grotesk');
   const [typeGlyph, setTypeGlyph] = useState('Aa');
   const [typeLine, setTypeLine] = useState('Quiet precision in spatial memory');
@@ -109,6 +119,7 @@ export function CornerControls({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const focusInside = (wrap: HTMLDivElement | null) => {
     const btn = wrap?.querySelector<HTMLButtonElement>('button');
@@ -142,6 +153,19 @@ export function CornerControls({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        if (
+          !target ||
+          (target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA' && !target.isContentEditable)
+        ) {
+          e.preventDefault();
+          setShortcutsOpen((v) => !v);
+          setWsOpen(false);
+          onCaptureOpenChange(false);
+          return;
+        }
+      }
       if (e.key !== 'Escape') return;
       if (wsOpen) {
         e.stopPropagation();
@@ -171,6 +195,8 @@ export function CornerControls({
   useEffect(() => {
     if (captureOpen && captureTab === 'link') {
       requestAnimationFrame(() => urlInputRef.current?.focus());
+    } else if (captureOpen && captureTab === 'folder') {
+      requestAnimationFrame(() => folderInputRef.current?.focus());
     }
   }, [captureOpen, captureTab]);
 
@@ -193,6 +219,15 @@ export function CornerControls({
     onCaptureNote(noteTitle.trim() || 'Untitled note', noteBody.trim());
     setNoteTitle('');
     setNoteBody('');
+    onCaptureOpenChange(false);
+  };
+
+  const handleFolderSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!folderName.trim()) return;
+    onCreateFolder(folderName.trim(), folderDesc.trim() || undefined);
+    setFolderName('');
+    setFolderDesc('');
     onCaptureOpenChange(false);
   };
 
@@ -243,7 +278,7 @@ export function CornerControls({
       <input
         ref={backupInputRef}
         type="file"
-        accept="application/json,.json"
+        accept=".ndjson,.json,application/x-ndjson,application/json"
         tabIndex={-1}
         aria-hidden="true"
         className="hidden"
@@ -257,7 +292,7 @@ export function CornerControls({
         }}
       />
 
-      {/* TOP LEFT: Liquid Glass Workspace Switcher */}
+      {/* TOP LEFT: Liquid Glass Workspace Switcher + Minimal Nested Folder Back Control */}
       <div
         className="fixed z-30"
         style={{
@@ -265,43 +300,72 @@ export function CornerControls({
           left: 'calc(var(--edge-inset) + env(safe-area-inset-left, 0px))',
         }}
       >
-        <div ref={wsTriggerWrapRef}>
-          <GlassButton
-            material="clear"
-            size="md"
-            tint={0.72}
-            pull={false}
-            onClick={() => {
-              setWsOpen((v) => !v);
-              onCaptureOpenChange(false);
-              setShortcutsOpen(false);
-            }}
-            aria-expanded={wsOpen}
-            aria-haspopup="dialog"
-            aria-label={`Workspace: ${activeWorkspace.name}`}
-            data-testid="workspace-trigger"
-            className="!h-[40px] !ps-3 !pe-3 !font-medium text-[#F2F2F2]"
-          >
-            <span className="inline-flex items-center gap-2">
-              <RelicMarkIcon
-                size={17}
-                active={Boolean(activeWorkspace.isDemo)}
-                style={{
-                  color: activeWorkspace.isDemo ? '#FFFFFF' : 'var(--relic-text-secondary)',
-                }}
-              />
-              <span className="max-w-[140px] truncate">{activeWorkspace.name}</span>
-              {itemCount > 0 && (
-                <span
-                  className="tabular text-[12px] font-normal"
-                  style={{ color: 'var(--relic-text-secondary)' }}
-                >
-                  {itemCount}
-                </span>
-              )}
-              <ChevronDownIcon size={15} style={{ color: 'var(--relic-text-secondary)' }} />
-            </span>
-          </GlassButton>
+        <div className="flex items-center gap-2">
+          <div ref={wsTriggerWrapRef}>
+            <GlassButton
+              material="clear"
+              size="md"
+              tint={0.72}
+              pull={false}
+              onClick={() => {
+                setWsOpen((v) => !v);
+                onCaptureOpenChange(false);
+                setShortcutsOpen(false);
+              }}
+              aria-expanded={wsOpen}
+              aria-haspopup="dialog"
+              aria-label={`Workspace: ${activeWorkspace.name}`}
+              data-testid="workspace-trigger"
+              className="!h-[40px] !ps-3 !pe-3 !font-medium text-[#F2F2F2]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <RelicMarkIcon
+                  size={17}
+                  active={Boolean(activeWorkspace.isDemo)}
+                  style={{
+                    color: activeWorkspace.isDemo ? '#FFFFFF' : 'var(--relic-text-secondary)',
+                  }}
+                />
+                <span className="max-w-[140px] truncate">{activeWorkspace.name}</span>
+                {itemCount > 0 && folderPath.length <= 1 && (
+                  <span
+                    className="tabular text-[12px] font-normal"
+                    style={{ color: 'var(--relic-text-secondary)' }}
+                  >
+                    {itemCount}
+                  </span>
+                )}
+                <ChevronDownIcon size={15} style={{ color: 'var(--relic-text-secondary)' }} />
+              </span>
+            </GlassButton>
+          </div>
+
+          {folderPath.length > 1 && (
+            <GlassButton
+              material="clear"
+              size="md"
+              tint={0.72}
+              pull={false}
+              onClick={onNavigateUp}
+              aria-label={`Back to ${folderPath[folderPath.length - 2]?.name ?? 'parent folder'}`}
+              title={`Back to ${folderPath[folderPath.length - 2]?.name ?? 'parent'} (⌥↑)`}
+              data-testid="folder-back-button"
+              className="!h-[40px] !ps-2.5 !pe-3.5 !font-medium text-[#F2F2F2]"
+            >
+              <span className="inline-flex items-center gap-1.5" data-testid="folder-breadcrumb">
+                <ChevronLeftIcon size={15} style={{ color: 'var(--relic-text-secondary)' }} />
+                <span className="max-w-[160px] truncate">{folderPath[folderPath.length - 1]?.name}</span>
+                {itemCount > 0 && (
+                  <span
+                    className="tabular text-[12px] font-normal"
+                    style={{ color: 'var(--relic-text-secondary)' }}
+                  >
+                    {itemCount}
+                  </span>
+                )}
+              </span>
+            </GlassButton>
+          )}
         </div>
 
         {wsOpen && (
@@ -543,7 +607,8 @@ export function CornerControls({
                   ['Search prompt', '/'],
                   ['Fit all references', '0 or F'],
                   ['Zoom in / out', '+ / −'],
-                  ['Inspect selected', 'Enter'],
+                  ['Inspect / Open folder', 'Enter'],
+                  ['Parent folder', '⌥↑'],
                   ['Marquee select', 'Shift + Drag'],
                   ['Nudge selected', 'Arrow keys'],
                   ['Undo / Redo', '⌘Z / ⇧⌘Z'],
@@ -576,56 +641,58 @@ export function CornerControls({
             role="dialog"
             aria-label="Save a reference"
             style={{ transformOrigin: 'bottom left' }}
-            className="relic-enter mb-3 w-[min(368px,calc(100vw-32px))]"
+            className="relic-enter mb-3 w-[min(416px,calc(100vw-32px))]"
           >
             {/* Outer radius 28px = 12px inner control radius + 16px padding (exact concentric per better-ui) */}
             <Glass variant="regular" className="relic-glass-card p-4 text-[#F2F2F2]">
-              {/* Group 1: Glisse SegmentedControl with double-concentric 12px track / 9px thumb */}
-              <SegmentedControl
+              {/* Group 1: Accessible instant tablist with Left/Right/Home/End navigation (UI-05) */}
+              <div
+                role="tablist"
                 aria-label="Reference capture type"
-                size="sm"
-                value={captureTab}
-                onValueChange={(next) => setCaptureTab(next as CaptureTab)}
-                className="relic-segmented"
-                items={[
-                  {
-                    value: 'link',
-                    label: (
-                      <span className="inline-flex items-center gap-1.5">
-                        <LinkIcon size={14} />
-                        <span>Link</span>
-                      </span>
-                    ),
-                  },
-                  {
-                    value: 'file',
-                    label: (
-                      <span className="inline-flex items-center gap-1.5">
-                        <ImageIcon size={14} />
-                        <span>File</span>
-                      </span>
-                    ),
-                  },
-                  {
-                    value: 'note',
-                    label: (
-                      <span className="inline-flex items-center gap-1.5">
-                        <NoteIcon size={14} />
-                        <span>Note</span>
-                      </span>
-                    ),
-                  },
-                  {
-                    value: 'type',
-                    label: (
-                      <span className="inline-flex items-center gap-1.5">
-                        <TypographyIcon size={14} />
-                        <span>Type</span>
-                      </span>
-                    ),
-                  },
-                ]}
-              />
+                className="relic-tablist"
+                onKeyDown={(e) => {
+                  const tabs: CaptureTab[] = ['link', 'file', 'note', 'type', 'folder'];
+                  const idx = tabs.indexOf(captureTab);
+                  let nextIdx = -1;
+                  if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+                  else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+                  else if (e.key === 'Home') nextIdx = 0;
+                  else if (e.key === 'End') nextIdx = tabs.length - 1;
+                  if (nextIdx >= 0) {
+                    e.preventDefault();
+                    setCaptureTab(tabs[nextIdx]);
+                    const tabButtons = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                    tabButtons[nextIdx]?.focus();
+                  }
+                }}
+              >
+                {(
+                  [
+                    { value: 'link', label: 'Link', icon: <LinkIcon size={14} /> },
+                    { value: 'file', label: 'File', icon: <ImageIcon size={14} /> },
+                    { value: 'note', label: 'Note', icon: <NoteIcon size={14} /> },
+                    { value: 'type', label: 'Type', icon: <TypographyIcon size={14} /> },
+                    { value: 'folder', label: 'Folder', icon: <FolderIcon size={14} /> },
+                  ] as const
+                ).map((tab) => {
+                  const selected = captureTab === tab.value;
+                  return (
+                    <button
+                      key={tab.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      data-testid={`capture-tab-${tab.value}`}
+                      onClick={() => setCaptureTab(tab.value)}
+                      className="relic-tab"
+                    >
+                      {tab.icon}
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
               {/* Group 2 + Group 3 separated by 16px between groups vs 6px within label+field */}
               {captureTab === 'link' && (
@@ -786,20 +853,79 @@ export function CornerControls({
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-2.5">
-                    <SegmentedControl
+                    <div
+                      role="tablist"
                       aria-label="Typography style"
-                      size="sm"
-                      value={typeVariant}
-                      onValueChange={(v) => setTypeVariant(v as 'sans' | 'serif' | 'mono')}
-                      className="relic-segmented relic-segmented-compact"
-                      items={[
-                        { value: 'sans', label: 'Sans' },
-                        { value: 'serif', label: 'Serif' },
-                        { value: 'mono', label: 'Mono' },
-                      ]}
-                    />
+                      className="relic-tablist"
+                      style={{ width: 198 }}
+                    >
+                      {(['sans', 'serif', 'mono'] as const).map((variant) => {
+                        const selected = typeVariant === variant;
+                        return (
+                          <button
+                            key={variant}
+                            type="button"
+                            role="tab"
+                            aria-selected={selected}
+                            tabIndex={selected ? 0 : -1}
+                            onClick={() => setTypeVariant(variant)}
+                            className="relic-tab capitalize"
+                          >
+                            {variant}
+                          </button>
+                        );
+                      })}
+                    </div>
                     <Button type="submit" variant="filled" className="relic-card-cta shrink-0">
                       Add specimen
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              {captureTab === 'folder' && (
+                <form onSubmit={handleFolderSubmit} className="mt-4 flex flex-col gap-4">
+                  <div className="flex flex-col gap-2">
+                    <label
+                      htmlFor="capture-folder-name"
+                      className="block text-[12px] font-medium"
+                      style={{ color: 'var(--relic-text-secondary)' }}
+                    >
+                      Spatial folder name
+                    </label>
+                    <input
+                      id="capture-folder-name"
+                      ref={folderInputRef}
+                      type="text"
+                      value={folderName}
+                      onChange={(e) => setFolderName(e.target.value)}
+                      placeholder="Typography studies"
+                      data-testid="capture-folder-input"
+                      className="relic-field h-[38px] px-3 text-[16px] sm:text-[14px] outline-none"
+                    />
+                    <label htmlFor="capture-folder-desc" className="sr-only">
+                      Folder summary
+                    </label>
+                    <input
+                      id="capture-folder-desc"
+                      type="text"
+                      value={folderDesc}
+                      onChange={(e) => setFolderDesc(e.target.value)}
+                      placeholder="Optional note or scope…"
+                      className="relic-field h-[36px] px-3 text-[16px] sm:text-[13px] outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[12px]" style={{ color: 'var(--relic-outline)' }}>
+                      Independent canvas & camera
+                    </span>
+                    <Button
+                      type="submit"
+                      variant="filled"
+                      className="relic-card-cta shrink-0"
+                      data-testid="capture-folder-submit"
+                    >
+                      Create folder
                     </Button>
                   </div>
                 </form>
@@ -899,3 +1025,5 @@ export function CornerControls({
     </>
   );
 }
+
+export default CornerControls;

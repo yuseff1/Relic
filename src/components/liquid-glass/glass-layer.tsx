@@ -46,6 +46,13 @@ import { isValidElement, useEffect, useLayoutEffect, useRef, useState, useSyncEx
 
 import { drawAround, drawDom } from './dom-snapshot'
 import {
+  liveBackdropState,
+  notifyGlassBackdropChanged,
+  registerGlassBackdropCanvas,
+  type BackdropRect,
+} from './backdrop-bridge'
+export { notifyGlassBackdropChanged, registerGlassBackdropCanvas, type BackdropRect }
+import {
   BUD,
   DESIGN_HEIGHT,
   PULL,
@@ -249,34 +256,7 @@ const PULSE_BEND = { amount: 0.5, in: 30, out: 5, even: 4, back: 12 }
  * take theirs on the same frame: `apart` ms lie between one and the next.
  */
 const SETTLE = { after: 120, apart: 50 }
-/** Fast-path live canvas backdrop for infinite-canvas apps: avoids walking document.body on every pan/drag frame. */
-export type BackdropRect = { x0: number; y0: number; x1: number; y1: number }
-let liveBackdropCanvas: HTMLCanvasElement | null = null
-let liveBackdropRect = { left: 0, top: 0, width: 0, height: 0 }
-let liveBackdropVersion = 0
-const liveBackdropListeners = new Set<(rects?: readonly BackdropRect[]) => void>()
-
-export function registerGlassBackdropCanvas(canvas: HTMLCanvasElement | null) {
-  liveBackdropCanvas = canvas
-  if (canvas) {
-    const r = canvas.getBoundingClientRect()
-    liveBackdropRect = { left: r.left, top: r.top, width: r.width, height: r.height }
-  } else {
-    liveBackdropRect = { left: 0, top: 0, width: 0, height: 0 }
-  }
-}
-
-export function notifyGlassBackdropChanged(occupiedRects?: readonly BackdropRect[]) {
-  if (!liveBackdropCanvas) return
-  liveBackdropVersion += 1
-  if (liveBackdropCanvas.clientWidth > 0 && liveBackdropCanvas.clientHeight > 0) {
-    liveBackdropRect.left = 0
-    liveBackdropRect.top = 0
-    liveBackdropRect.width = liveBackdropCanvas.clientWidth
-    liveBackdropRect.height = liveBackdropCanvas.clientHeight
-  }
-  for (const notify of liveBackdropListeners) notify(occupiedRects)
-}
+/** Fast-path live canvas backdrop state lives in ./backdrop-bridge so CanvasEngine stays decoupled from GlassLayer. */
 /** When the next of those pictures may be taken, and when glass with room in its picture last moved. */
 let settleFrom = 0
 let movedAt = 0
@@ -1036,6 +1016,8 @@ export function GlassLayer({
             paint: (around, reach) => {
               const r = host.getBoundingClientRect()
               const box = { left: r.left + (r.width - w) / 2 - padX, top: r.top + (r.height - h) / 2 - padTop, width: w + 2 * padX + spare, height: h + padTop + padBottom }
+              const liveBackdropCanvas = liveBackdropState.canvas
+              const liveBackdropRect = liveBackdropState.rect
               if (
                 !backdrop &&
                 liveBackdropCanvas &&
@@ -1086,6 +1068,8 @@ export function GlassLayer({
                   const lx = r.left + (r.width - w) / 2
                   const ly = r.top + (r.height - h) / 2
                   const target = back.canvas
+                  const liveBackdropCanvas = liveBackdropState.canvas
+                  const liveBackdropRect = liveBackdropState.rect
                   // Fast path: blit directly from the registered live infinite canvas in <0.05ms (no DOM walk).
                   if (
                     !backdrop &&
@@ -1116,7 +1100,7 @@ export function GlassLayer({
                         vy1 - vy0,
                       )
                     }
-                    const readKey = `${target.width}:${target.height}:${Math.round(lx * 2)}:${Math.round(ly * 2)}:${liveBackdropVersion}`
+                    const readKey = `${target.width}:${target.height}:${Math.round(lx * 2)}:${Math.round(ly * 2)}:${liveBackdropState.version}`
                     const changed = readKey !== page.read || recoloured
                     page.read = readKey
                     page.at = performance.now()
@@ -1427,11 +1411,11 @@ export function GlassLayer({
       view.repaint = true
       engine.wake()
     }
-    if (clear && !backdrop) liveBackdropListeners.add(onLiveCanvasPaint)
+    if (clear && !backdrop) liveBackdropState.listeners.add(onLiveCanvasPaint)
     engine.add(view)
 
     return () => {
-      liveBackdropListeners.delete(onLiveCanvasPaint)
+      liveBackdropState.listeners.delete(onLiveCanvasPaint)
       removeEventListener('resize', onResizeCache)
       engine.remove(view)
       clearTimeout(page.timer)

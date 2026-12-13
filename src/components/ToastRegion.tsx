@@ -1,4 +1,4 @@
-import { Button, Glass } from 'glisse';
+import { Button, Glass } from './RelicPrimitives';
 import type { ToastNotice } from '../types/relic';
 import { CloseIcon, WarningIcon } from '../icons/RelicIcons';
 

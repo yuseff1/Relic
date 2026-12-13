@@ -1,347 +1,469 @@
-import type { AssetRecord, CameraState, ReferenceItem, Workspace } from '../types/relic';
+import type { AssetRecord, CameraState, CapabilityPayloadRecord, ReferenceItem, SpatialFolder, Workspace } from '../types/relic';
 import { DEFAULT_CAMERA } from './camera';
+import type { BackupImportSummary, VaultPort, WorkspacePatchCommit, WorkspacePatchResult } from './vault';
 
-/**
- * Storage boundary designed so the web preview uses IndexedDB + Blobs,
- * while a future Tauri desktop build swaps in SQLite + local filesystem behind this exact interface.
- */
-export interface RelicStorageAdapter {
-  init(): Promise<void>;
-  listWorkspaces(): Promise<Workspace[]>;
-  saveWorkspace(workspace: Workspace): Promise<void>;
-  deleteWorkspace(workspaceId: string): Promise<void>;
-  getActiveWorkspaceId(): Promise<string | null>;
-  setActiveWorkspaceId(workspaceId: string): Promise<void>;
-  listReferences(workspaceId: string): Promise<ReferenceItem[]>;
+export type { BackupImportSummary, VaultPort, WorkspacePatchCommit, WorkspacePatchResult };
+
+export interface SerializedAsset {
+  id: string; mimeType: string; byteSize: number; contentHash: string;
+  width: number; height: number; createdAt: number; dataUrl: string;
+}
+
+export interface LibraryExportPayload {
+  schemaVersion: 1; exportedAt: number; workspaces: Workspace[];
+  references: ReferenceItem[]; assets: SerializedAsset[];
+}
+
+export type NdjsonBackupRecord =
+  | { type: 'header'; schemaVersion: 2; exportedAt: number }
+  | { type: 'workspace'; workspace: Workspace }
+  | { type: 'folder'; folder: SpatialFolder }
+  | { type: 'reference'; reference: ReferenceItem }
+  | { type: 'asset'; id: string; mimeType: string; byteSize: number; contentHash: string; width: number; height: number; createdAt: number; base64: string }
+  | { type: 'capability-payload'; record: CapabilityPayloadRecord };
+
+export class RevisionConflictError extends Error {
+  readonly workspaceId: string;
+  readonly expectedRevision: number;
+  readonly actualRevision: number;
+  constructor(workspaceId: string, expectedRevision: number, actualRevision: number) {
+    super(`Workspace "${workspaceId}" was updated concurrently (expected revision ${expectedRevision}, found ${actualRevision}).`);
+    this.name = 'RevisionConflictError';
+    this.workspaceId = workspaceId;
+    this.expectedRevision = expectedRevision;
+    this.actualRevision = actualRevision;
+  }
+}
+
+export interface RelicStorageAdapter extends VaultPort {
   saveReference(item: ReferenceItem): Promise<void>;
   saveReferencesBatch(items: readonly ReferenceItem[]): Promise<void>;
   deleteReferences(ids: readonly string[]): Promise<void>;
   replaceWorkspaceReferences(workspaceId: string, items: readonly ReferenceItem[]): Promise<void>;
-  saveAsset(asset: AssetRecord): Promise<void>;
-  getAsset(assetId: string): Promise<AssetRecord | null>;
   exportLibrarySnapshot(): Promise<LibraryExportPayload>;
   importLibrarySnapshot(payload: LibraryExportPayload): Promise<{ workspaceCount: number; itemCount: number }>;
 }
 
-export interface SerializedAsset {
-  id: string;
-  mimeType: string;
-  byteSize: number;
-  contentHash: string;
-  width: number;
-  height: number;
-  createdAt: number;
-  dataUrl: string;
-}
-
-export interface LibraryExportPayload {
-  schemaVersion: 1;
-  exportedAt: number;
-  workspaces: Workspace[];
-  references: ReferenceItem[];
-  assets: SerializedAsset[];
-}
-
 const DB_NAME = 'relic-library-v1';
-const DB_VERSION = 1;
-const STORE_WORKSPACES = 'workspaces';
-const STORE_REFERENCES = 'references';
-const STORE_ASSETS = 'assets';
-const STORE_META = 'meta';
-
+const DB_VERSION = 3;
+const S_WS = 'workspaces';
+const S_FOLDER = 'folders';
+const S_REF = 'references';
+const S_ASSET = 'assets';
+const S_META = 'meta';
+const S_CAP = 'capability_payloads';
 export const DEFAULT_WORKSPACE_ID = 'library-default';
 
 function openRelicDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('Local browser storage (IndexedDB) is unavailable in this environment.'));
-      return;
-    }
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_WORKSPACES)) {
-        db.createObjectStore(STORE_WORKSPACES, { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains(STORE_REFERENCES)) {
-        const refStore = db.createObjectStore(STORE_REFERENCES, { keyPath: 'id' });
-        refStore.createIndex('byWorkspace', 'workspaceId', { unique: false });
-      }
-      if (!db.objectStoreNames.contains(STORE_ASSETS)) {
-        db.createObjectStore(STORE_ASSETS, { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains(STORE_META)) {
-        db.createObjectStore(STORE_META, { keyPath: 'key' });
+    if (typeof indexedDB === 'undefined') { reject(new Error('Local browser storage (IndexedDB) is unavailable in this environment.')); return; }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(S_WS)) db.createObjectStore(S_WS, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(S_FOLDER)) db.createObjectStore(S_FOLDER, { keyPath: 'id' }).createIndex('byWorkspace', 'workspaceId', { unique: false });
+      if (!db.objectStoreNames.contains(S_REF)) db.createObjectStore(S_REF, { keyPath: 'id' }).createIndex('byWorkspace', 'workspaceId', { unique: false });
+      if (!db.objectStoreNames.contains(S_ASSET)) db.createObjectStore(S_ASSET, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(S_META)) db.createObjectStore(S_META, { keyPath: 'key' });
+      if (!db.objectStoreNames.contains(S_CAP)) {
+        const cap = db.createObjectStore(S_CAP, { keyPath: 'id' });
+        cap.createIndex('byItem', 'itemId', { unique: false });
+        cap.createIndex('byWorkspace', 'workspaceId', { unique: false });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () =>
-      reject(request.error || new Error('Could not open local Relic library database.'));
+    req.onblocked = () => reject(new Error('Another Relic tab is holding the local database open. Close older tabs and reload.'));
+    req.onsuccess = () => { const db = req.result; db.onversionchange = () => db.close(); resolve(db); };
+    req.onerror = () => reject(req.error || new Error('Could not open local Relic library database.'));
   });
 }
 
-function txDone(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('Storage commit failed.'));
-    tx.onabort = () => reject(tx.error || new Error('Storage transaction was interrupted.'));
-  });
+const txDone = (tx: IDBTransaction): Promise<void> => new Promise((res, rej) => {
+  tx.oncomplete = () => res();
+  tx.onerror = () => rej(tx.error || new Error('Storage commit failed.'));
+  tx.onabort = () => rej(tx.error || new Error('Storage transaction was interrupted.'));
+});
+
+const reqRes = <T>(req: IDBRequest<T>): Promise<T> => new Promise((res, rej) => {
+  req.onsuccess = () => res(req.result);
+  req.onerror = () => rej(req.error || new Error('Storage read failed.'));
+});
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + 0x8000)));
+  return btoa(bin);
 }
 
-function reqResult<T>(req: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('Storage read failed.'));
-  });
+function base64ToUint8(base64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(base64, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const bin = atob(base64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Could not encode local asset for export.'));
-    reader.readAsDataURL(blob);
-  });
-}
+const blobToBase64 = async (blob: Blob): Promise<string> => uint8ToBase64(new Uint8Array(await blob.arrayBuffer()));
 
 async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-  const res = await fetch(dataUrl);
-  return res.blob();
+  const comma = dataUrl.indexOf(',');
+  if (comma !== -1 && dataUrl.startsWith('data:')) {
+    const mime = dataUrl.slice(5, comma).split(';')[0] || 'application/octet-stream';
+    return new Blob([base64ToUint8(dataUrl.slice(comma + 1)) as BlobPart], { type: mime });
+  }
+  return (await fetch(dataUrl)).blob();
+}
+
+const assetLine = async (a: AssetRecord): Promise<string> =>
+  `${JSON.stringify({ type: 'asset', id: a.id, mimeType: a.mimeType, byteSize: a.byteSize, contentHash: a.contentHash, width: a.width, height: a.height, createdAt: a.createdAt, base64: await blobToBase64(a.blob) } satisfies NdjsonBackupRecord)}\n`;
+
+/** Pure NDJSON v2 backup part builder (INV-008). */
+export async function buildNdjsonBackupParts(
+  workspaces: readonly Workspace[],
+  references: readonly ReferenceItem[],
+  assets: readonly AssetRecord[],
+  capabilityPayloads: readonly CapabilityPayloadRecord[] = [],
+  exportedAt = Date.now(),
+  folders: readonly SpatialFolder[] = [],
+): Promise<string[]> {
+  const parts: string[] = [`${JSON.stringify({ type: 'header', schemaVersion: 2, exportedAt } satisfies NdjsonBackupRecord)}\n`];
+  const liveWsIds = new Set(workspaces.filter((w) => !w.isDemo).map((w) => w.id));
+  for (const ws of workspaces) if (!ws.isDemo) parts.push(`${JSON.stringify({ type: 'workspace', workspace: ws } satisfies NdjsonBackupRecord)}\n`);
+  for (const folder of folders) if (liveWsIds.has(folder.workspaceId)) parts.push(`${JSON.stringify({ type: 'folder', folder } satisfies NdjsonBackupRecord)}\n`);
+  for (const ref of references) parts.push(`${JSON.stringify({ type: 'reference', reference: ref } satisfies NdjsonBackupRecord)}\n`);
+  for (const record of capabilityPayloads) parts.push(`${JSON.stringify({ type: 'capability-payload', record } satisfies NdjsonBackupRecord)}\n`);
+  for (const asset of assets) parts.push(await assetLine(asset));
+  return parts;
+}
+
+export function decodeNdjsonAssetRecord(r: Extract<NdjsonBackupRecord, { type: 'asset' }>): AssetRecord {
+  const mime = r.mimeType || 'application/octet-stream';
+  const blob = new Blob([base64ToUint8(r.base64) as BlobPart], { type: mime });
+  return { id: r.id, blob, mimeType: mime, byteSize: r.byteSize || blob.size, contentHash: r.contentHash, width: r.width, height: r.height, createdAt: r.createdAt };
+}
+
+/** Streams a Blob line-by-line using ReadableStream + TextDecoder (INV-008). */
+export async function* iterateBlobLines(blob: Blob): AsyncGenerator<string> {
+  if (typeof blob.stream === 'function') {
+    const reader = blob.stream().getReader();
+    const decoder = new TextDecoder();
+    let carry = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        carry += decoder.decode(value, { stream: true });
+        for (let nl = carry.indexOf('\n'); nl !== -1; nl = carry.indexOf('\n')) {
+          const line = carry.slice(0, nl).trim();
+          carry = carry.slice(nl + 1);
+          if (line) yield line;
+        }
+      }
+      carry += decoder.decode();
+      if (carry.trim()) yield carry.trim();
+      return;
+    } finally { reader.releaseLock(); }
+  }
+  for (const raw of (await blob.text()).split(/\r?\n/)) { const line = raw.trim(); if (line) yield line; }
 }
 
 class IndexedDbRelicStorage implements RelicStorageAdapter {
   private db: IDBDatabase | null = null;
+  private readonly queues = new Map<string, Promise<unknown>>();
 
-  private async getDb(): Promise<IDBDatabase> {
-    if (!this.db) {
-      this.db = await openRelicDb();
-    }
-    return this.db;
+  private enqueue<T>(wsId: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.queues.get(wsId) ?? Promise.resolve();
+    const run = prev.then(task, task);
+    const tail = run.then(() => undefined, () => undefined);
+    this.queues.set(wsId, tail);
+    void tail.finally(() => { if (this.queues.get(wsId) === tail) this.queues.delete(wsId); });
+    return run;
   }
+
+  private async getDb(): Promise<IDBDatabase> { return (this.db ??= await openRelicDb()); }
 
   async init(): Promise<void> {
     const db = await this.getDb();
-    const existing = await this.listWorkspaces();
-    if (existing.length === 0) {
-      const now = Date.now();
-      const defaultWorkspace: Workspace = {
-        id: DEFAULT_WORKSPACE_ID,
-        name: 'Library',
-        camera: { ...DEFAULT_CAMERA },
-        createdAt: now,
-        updatedAt: now,
-      };
-      const tx = db.transaction(STORE_WORKSPACES, 'readwrite');
-      tx.objectStore(STORE_WORKSPACES).put(defaultWorkspace);
-      await txDone(tx);
-    }
+    if ((await this.listWorkspaces()).length > 0) return;
+    const now = Date.now();
+    const tx = db.transaction(S_WS, 'readwrite');
+    tx.objectStore(S_WS).put({ id: DEFAULT_WORKSPACE_ID, name: 'Library', camera: { ...DEFAULT_CAMERA }, revision: 0, createdAt: now, updatedAt: now } satisfies Workspace);
+    await txDone(tx);
   }
 
   async listWorkspaces(): Promise<Workspace[]> {
     const db = await this.getDb();
-    const tx = db.transaction(STORE_WORKSPACES, 'readonly');
-    const all = await reqResult<Workspace[]>(tx.objectStore(STORE_WORKSPACES).getAll());
-    return all.sort((a, b) => a.createdAt - b.createdAt);
+    const all = await reqRes<Workspace[]>(db.transaction(S_WS, 'readonly').objectStore(S_WS).getAll());
+    return all.map((ws) => ({ ...ws, revision: ws.revision ?? 0 })).sort((a, b) => a.createdAt - b.createdAt);
   }
 
   async saveWorkspace(workspace: Workspace): Promise<void> {
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_WORKSPACES, 'readwrite');
-    tx.objectStore(STORE_WORKSPACES).put(workspace);
-    await txDone(tx);
+    return this.enqueue(workspace.id, async () => {
+      const tx = (await this.getDb()).transaction(S_WS, 'readwrite');
+      const store = tx.objectStore(S_WS);
+      const existing = await reqRes<Workspace | undefined>(store.get(workspace.id));
+      store.put({ ...workspace, revision: Math.max(existing?.revision ?? 0, workspace.revision ?? 0) });
+      await txDone(tx);
+    });
   }
 
   async deleteWorkspace(workspaceId: string): Promise<void> {
-    const db = await this.getDb();
-    const refs = await this.listReferences(workspaceId);
-    const tx = db.transaction([STORE_WORKSPACES, STORE_REFERENCES], 'readwrite');
-    tx.objectStore(STORE_WORKSPACES).delete(workspaceId);
-    const refStore = tx.objectStore(STORE_REFERENCES);
-    for (const ref of refs) {
-      refStore.delete(ref.id);
-    }
-    await txDone(tx);
+    return this.enqueue(workspaceId, async () => {
+      const db = await this.getDb();
+      const [refs, folders] = await Promise.all([this.listReferences(workspaceId), this.listFolders(workspaceId)]);
+      const tx = db.transaction([S_WS, S_FOLDER, S_REF, S_CAP, S_META], 'readwrite');
+      tx.objectStore(S_WS).delete(workspaceId);
+      tx.objectStore(S_META).delete(`activeFolderId:${workspaceId}`);
+      const folderStore = tx.objectStore(S_FOLDER);
+      for (const f of folders) folderStore.delete(f.id);
+      const refStore = tx.objectStore(S_REF);
+      const capStore = tx.objectStore(S_CAP);
+      for (const ref of refs) { refStore.delete(ref.id); if (ref.payloadId) capStore.delete(ref.payloadId); }
+      await txDone(tx);
+    });
   }
 
   async getActiveWorkspaceId(): Promise<string | null> {
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_META, 'readonly');
-    const row = await reqResult<{ key: string; value: string } | undefined>(
-      tx.objectStore(STORE_META).get('activeWorkspaceId'),
-    );
+    const row = await reqRes<{ key: string; value: string } | undefined>((await this.getDb()).transaction(S_META, 'readonly').objectStore(S_META).get('activeWorkspaceId'));
     return row?.value ?? null;
   }
 
   async setActiveWorkspaceId(workspaceId: string): Promise<void> {
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_META, 'readwrite');
-    tx.objectStore(STORE_META).put({ key: 'activeWorkspaceId', value: workspaceId });
+    const tx = (await this.getDb()).transaction(S_META, 'readwrite');
+    tx.objectStore(S_META).put({ key: 'activeWorkspaceId', value: workspaceId });
+    await txDone(tx);
+  }
+
+  async listFolders(workspaceId: string): Promise<SpatialFolder[]> {
+    const items = await reqRes<SpatialFolder[]>((await this.getDb()).transaction(S_FOLDER, 'readonly').objectStore(S_FOLDER).index('byWorkspace').getAll(workspaceId));
+    return items.sort((a, b) => (a.parentFolderId === null ? -1 : b.parentFolderId === null ? 1 : a.createdAt - b.createdAt));
+  }
+
+  async saveFolder(folder: SpatialFolder): Promise<void> {
+    const tx = (await this.getDb()).transaction(S_FOLDER, 'readwrite');
+    tx.objectStore(S_FOLDER).put(folder);
+    await txDone(tx);
+  }
+
+  async deleteFolder(folderId: string): Promise<void> {
+    const tx = (await this.getDb()).transaction(S_FOLDER, 'readwrite');
+    tx.objectStore(S_FOLDER).delete(folderId);
+    await txDone(tx);
+  }
+
+  async getActiveFolderId(workspaceId: string): Promise<string | null> {
+    const row = await reqRes<{ key: string; value: string } | undefined>((await this.getDb()).transaction(S_META, 'readonly').objectStore(S_META).get(`activeFolderId:${workspaceId}`));
+    return row?.value ?? null;
+  }
+
+  async setActiveFolderId(workspaceId: string, folderId: string): Promise<void> {
+    const tx = (await this.getDb()).transaction(S_META, 'readwrite');
+    tx.objectStore(S_META).put({ key: `activeFolderId:${workspaceId}`, value: folderId });
     await txDone(tx);
   }
 
   async listReferences(workspaceId: string): Promise<ReferenceItem[]> {
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_REFERENCES, 'readonly');
-    const idx = tx.objectStore(STORE_REFERENCES).index('byWorkspace');
-    const items = await reqResult<ReferenceItem[]>(idx.getAll(workspaceId));
+    const items = await reqRes<ReferenceItem[]>((await this.getDb()).transaction(S_REF, 'readonly').objectStore(S_REF).index('byWorkspace').getAll(workspaceId));
     return items.sort((a, b) => a.zIndex - b.zIndex);
   }
 
-  async saveReference(item: ReferenceItem): Promise<void> {
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_REFERENCES, 'readwrite');
-    tx.objectStore(STORE_REFERENCES).put(item);
-    await txDone(tx);
+  async commitWorkspacePatch(patch: WorkspacePatchCommit): Promise<WorkspacePatchResult> {
+    return this.enqueue(patch.workspaceId, async () => {
+      const tx = (await this.getDb()).transaction([S_WS, S_REF], 'readwrite');
+      const wsStore = tx.objectStore(S_WS);
+      const refStore = tx.objectStore(S_REF);
+      const wsRecord = await reqRes<Workspace | undefined>(wsStore.get(patch.workspaceId));
+      const curRev = wsRecord?.revision ?? 0;
+      if (patch.expectedRevision !== undefined && patch.expectedRevision !== curRev) {
+        try { tx.abort(); } catch { /* ignore */ }
+        throw new RevisionConflictError(patch.workspaceId, patch.expectedRevision, curRev);
+      }
+      let writtenCount = 1;
+      for (const id of patch.deleteIds) { refStore.delete(id); writtenCount += 1; }
+      for (const item of patch.upsert) { if (item.workspaceId === patch.workspaceId) { refStore.put(item); writtenCount += 1; } }
+      const nextRevision = curRev + 1;
+      const now = Date.now();
+      wsStore.put(wsRecord ? { ...wsRecord, revision: nextRevision, updatedAt: now } : { id: patch.workspaceId, name: 'Library', camera: { ...DEFAULT_CAMERA }, revision: nextRevision, createdAt: now, updatedAt: now });
+      await txDone(tx);
+      return { revision: nextRevision, writtenCount };
+    });
   }
 
+  async saveReference(item: ReferenceItem): Promise<void> { await this.commitWorkspacePatch({ workspaceId: item.workspaceId, upsert: [item], deleteIds: [] }); }
+
   async saveReferencesBatch(items: readonly ReferenceItem[]): Promise<void> {
-    if (items.length === 0) return;
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_REFERENCES, 'readwrite');
-    const store = tx.objectStore(STORE_REFERENCES);
-    for (const item of items) {
-      store.put(item);
-    }
-    await txDone(tx);
+    const byWs = new Map<string, ReferenceItem[]>();
+    for (const item of items) { const list = byWs.get(item.workspaceId) ?? []; list.push(item); byWs.set(item.workspaceId, list); }
+    for (const [workspaceId, list] of byWs) await this.commitWorkspacePatch({ workspaceId, upsert: list, deleteIds: [] });
   }
 
   async deleteReferences(ids: readonly string[]): Promise<void> {
-    if (ids.length === 0) return;
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_REFERENCES, 'readwrite');
-    const store = tx.objectStore(STORE_REFERENCES);
-    for (const id of ids) {
-      store.delete(id);
-    }
+    if (!ids.length) return;
+    const tx = (await this.getDb()).transaction(S_REF, 'readwrite');
+    const store = tx.objectStore(S_REF);
+    for (const id of ids) store.delete(id);
     await txDone(tx);
   }
 
-  async replaceWorkspaceReferences(
-    workspaceId: string,
-    items: readonly ReferenceItem[],
-  ): Promise<void> {
-    const existing = await this.listReferences(workspaceId);
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_REFERENCES, 'readwrite');
-    const store = tx.objectStore(STORE_REFERENCES);
-    const keepIds = new Set(items.map((it) => it.id));
-    for (const old of existing) {
-      if (!keepIds.has(old.id)) {
-        store.delete(old.id);
-      }
-    }
-    for (const item of items) {
-      store.put(item);
-    }
-    await txDone(tx);
+  async replaceWorkspaceReferences(workspaceId: string, items: readonly ReferenceItem[]): Promise<void> {
+    return this.enqueue(workspaceId, async () => {
+      const existing = await this.listReferences(workspaceId);
+      const tx = (await this.getDb()).transaction([S_WS, S_REF], 'readwrite');
+      const wsStore = tx.objectStore(S_WS);
+      const refStore = tx.objectStore(S_REF);
+      const keep = new Set(items.map((it) => it.id));
+      for (const old of existing) if (!keep.has(old.id)) refStore.delete(old.id);
+      for (const item of items) refStore.put(item);
+      const ws = await reqRes<Workspace | undefined>(wsStore.get(workspaceId));
+      if (ws) wsStore.put({ ...ws, revision: (ws.revision ?? 0) + 1, updatedAt: Date.now() });
+      await txDone(tx);
+    });
   }
 
   async saveAsset(asset: AssetRecord): Promise<void> {
-    const db = await this.getDb();
-    const tx = db.transaction(STORE_ASSETS, 'readwrite');
-    tx.objectStore(STORE_ASSETS).put(asset);
+    const tx = (await this.getDb()).transaction(S_ASSET, 'readwrite');
+    tx.objectStore(S_ASSET).put(asset);
     await txDone(tx);
   }
 
   async getAsset(assetId: string): Promise<AssetRecord | null> {
+    return (await reqRes<AssetRecord | undefined>((await this.getDb()).transaction(S_ASSET, 'readonly').objectStore(S_ASSET).get(assetId))) ?? null;
+  }
+
+  async deleteAsset(assetId: string): Promise<void> {
+    const tx = (await this.getDb()).transaction(S_ASSET, 'readwrite');
+    tx.objectStore(S_ASSET).delete(assetId);
+    await txDone(tx);
+  }
+
+  async garbageCollectAssets(protectedAssetIds?: ReadonlySet<string>): Promise<{ removedCount: number }> {
     const db = await this.getDb();
-    const tx = db.transaction(STORE_ASSETS, 'readonly');
-    const found = await reqResult<AssetRecord | undefined>(
-      tx.objectStore(STORE_ASSETS).get(assetId),
-    );
-    return found ?? null;
+    const readTx = db.transaction([S_REF, S_ASSET], 'readonly');
+    const [allRefs, assetKeys] = await Promise.all([
+      reqRes<ReferenceItem[]>(readTx.objectStore(S_REF).getAll()),
+      reqRes<IDBValidKey[]>(readTx.objectStore(S_ASSET).getAllKeys()),
+    ]);
+    const live = new Set<string>(protectedAssetIds ?? []);
+    for (const r of allRefs) { if (r.assetId) live.add(r.assetId); if (r.posterAssetId) live.add(r.posterAssetId); if (r.thumbAssetId) live.add(r.thumbAssetId); }
+    const stale = assetKeys.map(String).filter((k) => !live.has(k));
+    if (!stale.length) return { removedCount: 0 };
+    const tx = db.transaction(S_ASSET, 'readwrite');
+    const store = tx.objectStore(S_ASSET);
+    for (const key of stale) store.delete(key);
+    await txDone(tx);
+    return { removedCount: stale.length };
+  }
+
+  async getCapabilityPayload<TPayload = unknown>(payloadId: string): Promise<CapabilityPayloadRecord<TPayload> | null> {
+    return (await reqRes<CapabilityPayloadRecord<TPayload> | undefined>((await this.getDb()).transaction(S_CAP, 'readonly').objectStore(S_CAP).get(payloadId))) ?? null;
+  }
+
+  async putCapabilityPayload<TPayload = unknown>(record: CapabilityPayloadRecord<TPayload>): Promise<void> {
+    const tx = (await this.getDb()).transaction(S_CAP, 'readwrite');
+    tx.objectStore(S_CAP).put(record);
+    await txDone(tx);
+  }
+
+  async deleteCapabilityPayload(payloadId: string): Promise<void> {
+    const tx = (await this.getDb()).transaction(S_CAP, 'readwrite');
+    tx.objectStore(S_CAP).delete(payloadId);
+    await txDone(tx);
+  }
+
+  async exportLibraryBlob(): Promise<{ blob: Blob; referenceCount: number; assetCount: number }> {
+    const db = await this.getDb();
+    const tx = db.transaction([S_WS, S_FOLDER, S_REF, S_CAP, S_ASSET], 'readonly');
+    const [workspaces, folders, references, payloads, assetKeys] = await Promise.all([
+      reqRes<Workspace[]>(tx.objectStore(S_WS).getAll()),
+      reqRes<SpatialFolder[]>(tx.objectStore(S_FOLDER).getAll()),
+      reqRes<ReferenceItem[]>(tx.objectStore(S_REF).getAll()),
+      reqRes<CapabilityPayloadRecord[]>(tx.objectStore(S_CAP).getAll()),
+      reqRes<IDBValidKey[]>(tx.objectStore(S_ASSET).getAllKeys()),
+    ]);
+    const parts: BlobPart[] = await buildNdjsonBackupParts(workspaces, references, [], payloads, Date.now(), folders);
+    let assetCount = 0;
+    for (const key of assetKeys) {
+      const asset = await this.getAsset(String(key));
+      if (asset) { parts.push(await assetLine(asset)); assetCount += 1; }
+    }
+    return { blob: new Blob(parts, { type: 'application/x-ndjson' }), referenceCount: references.length, assetCount };
+  }
+
+  async importLibraryStream(file: Blob): Promise<BackupImportSummary> {
+    const probe = (await file.slice(0, 256).text()).trimStart();
+    if (!probe) throw new Error('This backup file is empty.');
+    const firstLine = (probe.indexOf('\n') === -1 ? probe : probe.slice(0, probe.indexOf('\n'))).trim();
+    let isV2 = false;
+    try { const h = JSON.parse(firstLine) as { type?: string; schemaVersion?: number }; isV2 = h?.type === 'header' && h?.schemaVersion === 2; } catch { isV2 = false; }
+    if (!isV2) {
+      const payload = JSON.parse(await file.text()) as LibraryExportPayload;
+      const s = await this.importLibrarySnapshot(payload);
+      return { workspaceCount: s.workspaceCount, itemCount: s.itemCount, assetCount: payload.assets?.length ?? 0, format: 'json-v1' };
+    }
+    const db = await this.getDb();
+    let workspaceCount = 0, itemCount = 0, assetCount = 0;
+    let wsBatch: Workspace[] = [], folderBatch: SpatialFolder[] = [], refBatch: ReferenceItem[] = [], capBatch: CapabilityPayloadRecord[] = [];
+    const flush = async () => {
+      if (!wsBatch.length && !folderBatch.length && !refBatch.length && !capBatch.length) return;
+      const tx = db.transaction([S_WS, S_FOLDER, S_REF, S_CAP], 'readwrite');
+      for (const ws of wsBatch) if (!ws.isDemo) tx.objectStore(S_WS).put(ws);
+      for (const f of folderBatch) tx.objectStore(S_FOLDER).put(f);
+      for (const r of refBatch) tx.objectStore(S_REF).put(r);
+      for (const c of capBatch) tx.objectStore(S_CAP).put(c);
+      await txDone(tx);
+      wsBatch = []; folderBatch = []; refBatch = []; capBatch = [];
+    };
+    for await (const line of iterateBlobLines(file)) {
+      const p = JSON.parse(line) as NdjsonBackupRecord;
+      if (p.type === 'header') { if (p.schemaVersion !== 2) throw new Error('Unsupported Relic backup schema version.'); }
+      else if (p.type === 'workspace') { if (!p.workspace.isDemo) { wsBatch.push(p.workspace); workspaceCount += 1; } }
+      else if (p.type === 'folder') { folderBatch.push(p.folder); if (folderBatch.length >= 200) await flush(); }
+      else if (p.type === 'reference') { refBatch.push(p.reference); itemCount += 1; if (refBatch.length >= 200) await flush(); }
+      else if (p.type === 'capability-payload') { capBatch.push(p.record); if (capBatch.length >= 100) await flush(); }
+      else if (p.type === 'asset') { await flush(); await this.saveAsset(decodeNdjsonAssetRecord(p)); assetCount += 1; }
+    }
+    await flush();
+    return { workspaceCount, itemCount, assetCount, format: 'ndjson-v2' };
   }
 
   async exportLibrarySnapshot(): Promise<LibraryExportPayload> {
-    const db = await this.getDb();
-    const tx = db.transaction([STORE_WORKSPACES, STORE_REFERENCES, STORE_ASSETS], 'readonly');
-    const workspaces = await reqResult<Workspace[]>(tx.objectStore(STORE_WORKSPACES).getAll());
-    const references = await reqResult<ReferenceItem[]>(tx.objectStore(STORE_REFERENCES).getAll());
-    const rawAssets = await reqResult<AssetRecord[]>(tx.objectStore(STORE_ASSETS).getAll());
-
+    const tx = (await this.getDb()).transaction([S_WS, S_REF, S_ASSET], 'readonly');
+    const [workspaces, references, rawAssets] = await Promise.all([
+      reqRes<Workspace[]>(tx.objectStore(S_WS).getAll()),
+      reqRes<ReferenceItem[]>(tx.objectStore(S_REF).getAll()),
+      reqRes<AssetRecord[]>(tx.objectStore(S_ASSET).getAll()),
+    ]);
     const assets: SerializedAsset[] = [];
-    for (const asset of rawAssets) {
-      const dataUrl = await blobToDataUrl(asset.blob);
-      assets.push({
-        id: asset.id,
-        mimeType: asset.mimeType,
-        byteSize: asset.byteSize,
-        contentHash: asset.contentHash,
-        width: asset.width,
-        height: asset.height,
-        createdAt: asset.createdAt,
-        dataUrl,
-      });
+    for (const a of rawAssets) {
+      assets.push({ id: a.id, mimeType: a.mimeType, byteSize: a.byteSize, contentHash: a.contentHash, width: a.width, height: a.height, createdAt: a.createdAt, dataUrl: `data:${a.mimeType || 'application/octet-stream'};base64,${await blobToBase64(a.blob)}` });
     }
-
-    return {
-      schemaVersion: 1,
-      exportedAt: Date.now(),
-      workspaces,
-      references,
-      assets,
-    };
+    return { schemaVersion: 1, exportedAt: Date.now(), workspaces: workspaces.filter((w) => !w.isDemo), references, assets };
   }
 
-  async importLibrarySnapshot(
-    payload: LibraryExportPayload,
-  ): Promise<{ workspaceCount: number; itemCount: number }> {
+  async importLibrarySnapshot(payload: LibraryExportPayload): Promise<{ workspaceCount: number; itemCount: number }> {
     if (!payload || payload.schemaVersion !== 1 || !Array.isArray(payload.workspaces) || !Array.isArray(payload.references)) {
       throw new Error('This file is not a valid Relic library backup.');
     }
-    const db = await this.getDb();
-
-    // Decode blobs before opening IDB transaction so transaction never auto-commits during async fetch
-    const decodedAssets: AssetRecord[] = [];
-    for (const sa of payload.assets || []) {
-      const blob = await dataUrlToBlob(sa.dataUrl);
-      decodedAssets.push({
-        id: sa.id,
-        blob,
-        mimeType: sa.mimeType,
-        byteSize: sa.byteSize,
-        contentHash: sa.contentHash,
-        width: sa.width,
-        height: sa.height,
-        createdAt: sa.createdAt,
-      });
-    }
-
-    const tx = db.transaction([STORE_WORKSPACES, STORE_REFERENCES, STORE_ASSETS], 'readwrite');
-    const wsStore = tx.objectStore(STORE_WORKSPACES);
-    const refStore = tx.objectStore(STORE_REFERENCES);
-    const assetStore = tx.objectStore(STORE_ASSETS);
-
-    for (const ws of payload.workspaces) {
-      if (!ws.isDemo) wsStore.put(ws);
-    }
-    for (const ref of payload.references) {
-      refStore.put(ref);
-    }
-    for (const asset of decodedAssets) {
-      assetStore.put(asset);
-    }
-
+    const decoded: AssetRecord[] = [];
+    for (const sa of payload.assets || []) decoded.push({ ...sa, blob: await dataUrlToBlob(sa.dataUrl) });
+    const tx = (await this.getDb()).transaction([S_WS, S_REF, S_ASSET], 'readwrite');
+    for (const ws of payload.workspaces) if (!ws.isDemo) tx.objectStore(S_WS).put(ws);
+    for (const ref of payload.references) tx.objectStore(S_REF).put(ref);
+    for (const a of decoded) tx.objectStore(S_ASSET).put(a);
     await txDone(tx);
-    return {
-      workspaceCount: payload.workspaces.filter((w) => !w.isDemo).length,
-      itemCount: payload.references.length,
-    };
+    return { workspaceCount: payload.workspaces.filter((w) => !w.isDemo).length, itemCount: payload.references.length };
   }
 }
 
 export const relicStorage: RelicStorageAdapter = new IndexedDbRelicStorage();
 
-export function createCameraSaveDebouncer(
-  saveFn: (workspaceId: string, camera: CameraState) => void,
-  delayMs = 260,
-): (workspaceId: string, camera: CameraState) => void {
+export function createCameraSaveDebouncer(saveFn: (workspaceId: string, camera: CameraState) => void, delayMs = 260) {
   let timer: ReturnType<typeof setTimeout> | null = null;
   return (workspaceId: string, camera: CameraState) => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      saveFn(workspaceId, { ...camera });
-    }, delayMs);
+    timer = setTimeout(() => { timer = null; saveFn(workspaceId, { ...camera }); }, delayMs);
   };
 }

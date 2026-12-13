@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import type { ClientRequest, IncomingMessage } from 'node:http';
 import {
   detectSafeImageMime,
   extractHtmlImageMeta,
   isPrivateOrReservedIp,
+  safeValidatedFetch,
   validateRemoteUrlSyntax,
 } from './mediaFetcher.ts';
 import {
@@ -108,3 +111,104 @@ test('clipboard and drag helpers extract image URLs from HTML and URI lists', ()
     assert.equal(cdnHint.inferredKind, 'image');
   }
 });
+
+test('INV-007: safeValidatedFetch pins resolved public IP into socket lookup and preserves SNI + Host', async () => {
+  let seenLookupIp = '';
+  let seenServername = '';
+  let seenHostHeader = '';
+
+  const fakeHttpsRequest = ((
+    options: {
+      lookup?: (
+        host: string,
+        opts: { all?: boolean },
+        cb: (err: NodeJS.ErrnoException | null, addr: string, family: number) => void,
+      ) => void;
+      servername?: string;
+      headers?: Record<string, string>;
+    },
+    callback?: (res: IncomingMessage) => void,
+  ) => {
+    seenServername = options.servername || '';
+    seenHostHeader = options.headers?.Host || '';
+    options.lookup?.('cdn.example.com', {}, (_err, addr) => {
+      seenLookupIp = addr;
+    });
+
+    const req = new EventEmitter() as ClientRequest;
+    req.setTimeout = (() => req) as unknown as ClientRequest['setTimeout'];
+    req.destroy = (() => req) as unknown as ClientRequest['destroy'];
+    req.end = (() => {
+      const res = new EventEmitter() as IncomingMessage;
+      res.statusCode = 200;
+      res.headers = { 'content-type': 'image/png' };
+      res.resume = () => res;
+      res.destroy = () => res;
+      callback?.(res);
+      queueMicrotask(() => {
+        res.emit('data', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+        res.emit('end');
+      });
+      return req;
+    }) as unknown as ClientRequest['end'];
+    return req;
+  }) as unknown as typeof import('node:https').request;
+
+  const result = await safeValidatedFetch('https://cdn.example.com/poster.png', 'image/*', {
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsRequest: fakeHttpsRequest,
+  });
+
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.pinnedAddress, '93.184.216.34');
+  }
+  assert.equal(seenLookupIp, '93.184.216.34');
+  assert.equal(seenServername, 'cdn.example.com');
+  assert.equal(seenHostHeader, 'cdn.example.com');
+});
+
+test('INV-007: safeValidatedFetch blocks mixed DNS responses containing any private IP', async () => {
+  const result = await safeValidatedFetch('https://rebind.example.com/img.png', 'image/*', {
+    lookup: async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ],
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.status, 403);
+  }
+});
+
+test('INV-007: safeValidatedFetch blocks redirect hopping from public host to private metadata IP', async () => {
+  const fakeHttpsRequest = ((
+    _options: unknown,
+    callback?: (res: IncomingMessage) => void,
+  ) => {
+    const req = new EventEmitter() as ClientRequest;
+    req.setTimeout = (() => req) as unknown as ClientRequest['setTimeout'];
+    req.destroy = (() => req) as unknown as ClientRequest['destroy'];
+    req.end = (() => {
+      const res = new EventEmitter() as IncomingMessage;
+      res.statusCode = 302;
+      res.headers = { location: 'http://169.254.169.254/latest/meta-data/' };
+      res.resume = () => res;
+      res.destroy = () => res;
+      callback?.(res);
+      return req;
+    }) as unknown as ClientRequest['end'];
+    return req;
+  }) as unknown as typeof import('node:https').request;
+
+  const result = await safeValidatedFetch('https://public.example.com/redirect', 'image/*', {
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsRequest: fakeHttpsRequest,
+  });
+
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.status, 400);
+  }
+});
+

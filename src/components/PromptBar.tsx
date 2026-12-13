@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button } from 'glisse';
-import { GlassLayer } from './liquid-glass';
+import { Button } from './RelicPrimitives';
+import { GlassLayer } from './liquid-glass/glass-layer';
 import { GooeyInput } from './ui/gooey-input';
 import claudeLogo from '@lobehub/icons-static-svg/icons/claude.svg?url';
 import openaiLogo from '@lobehub/icons-static-svg/icons/openai.svg?url';
@@ -106,7 +106,7 @@ export function PromptBar({
       />
       {isSearchActive && totalCount > 0 && <span className="sr-only" aria-live="polite">{matchCount} of {totalCount} references</span>}
 
-      <div data-glass-host="" className="relic-prompt-surface pointer-events-auto relative w-full max-w-[560px] rounded-[24px] border border-white/15 bg-[#161616]/85 text-[#F2F2F2] backdrop-blur-md max-md:mb-[54px] md:w-[min(560px,calc(100vw-380px))]">
+      <div data-glass-host="" className="relic-prompt-surface pointer-events-auto relative w-full max-w-[512px] rounded-[24px] border border-white/15 bg-[#161616]/85 text-[#F2F2F2] backdrop-blur-md max-md:mb-[54px] md:w-[min(512px,calc(100vw-380px))]">
         <GlassLayer material="clear" tint={0.72} blur={2} swell={false} optics={{ ...PROMPT_GLASS_OPTICS, cursorLight: false, pointerLight: false }} />
         <PromptInput
           value={draft}
@@ -122,3 +122,5 @@ export function PromptBar({
     </div>
   );
 }
+
+export default PromptBar;

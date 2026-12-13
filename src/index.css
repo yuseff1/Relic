@@ -1,4 +1,9 @@
-@import "tailwindcss";
+@import "tailwindcss" source("./");
+@source not "./components/liquid-glass";
+@source "./components/liquid-glass/glass-layer.tsx";
+@source "./components/liquid-glass/glass-button.tsx";
+@source "./components/liquid-glass/glass-button-group.tsx";
+@source "./components/liquid-glass/glass-popup.tsx";
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ==========================================================================
@@ -206,6 +211,84 @@ body,
   color: var(--relic-text-primary);
 }
 
+/* Lightweight darkroom primitives replacing un-tree-shakeable Glisse CSS/JS */
+.lg-glass {
+  position: relative;
+  border-radius: var(--radius-card);
+  color: var(--relic-text-primary);
+  background-color: var(--lg-glass);
+  box-shadow: inset 0 0 0 1px var(--lg-edge);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+}
+
+.lg-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding-inline: 14px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: var(--lg-glass);
+  color: var(--relic-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  transition: background-color var(--dur-press) var(--ease-out), color var(--dur-press) var(--ease-out), transform var(--dur-press) var(--ease-out), box-shadow var(--dur-press) var(--ease-out);
+}
+
+.lg-button[data-size="sm"] {
+  height: 30px;
+  padding-inline: 12px;
+  font-size: 12.5px;
+}
+
+.lg-button[data-size="lg"] {
+  height: 40px;
+  padding-inline: 18px;
+  font-size: 14px;
+}
+
+.lg-button[data-variant="clear"] {
+  background-color: var(--lg-glass-clear);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.lg-button[data-variant="plain"] {
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.lg-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.lg-button:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lg-button:not(:disabled):hover {
+    background-color: var(--lg-glass-active);
+  }
+  .lg-button[data-variant="clear"]:not(:disabled):hover {
+    background-color: var(--lg-glass-clear-active);
+  }
+  .lg-button[data-variant="plain"]:not(:disabled):hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+}
+
 /* Unified Liquid Glass card surface: single clean specular rim, exact 28px concentric outer radius */
 .relic-glass-card.lg-glass {
   border-radius: var(--radius-card);
@@ -217,6 +300,13 @@ body,
   backdrop-filter: blur(22px) saturate(1.2);
   box-shadow: var(--relic-card-shadow);
   overscroll-behavior: contain;
+}
+
+/* Inspector matte backing over bright posters & light media (UI-02, >= 4.5:1 guaranteed) */
+.relic-inspector-card.lg-glass {
+  background-color: rgba(16, 16, 16, 0.94);
+  -webkit-backdrop-filter: blur(24px) saturate(1.1);
+  backdrop-filter: blur(24px) saturate(1.1);
 }
 
 /* Structural input field inside cards: exact 12px concentric radius, 3:1+ border contrast */
@@ -244,70 +334,65 @@ body,
   border-color: var(--relic-error);
 }
 
-/* Triple-concentric Glisse SegmentedControl: 28px card -> 12px track (36px) -> 9px thumb (30px, 3px inset) */
-.relic-segmented.lg-segmented,
-.relic-segmented.lg-segmented[data-size] {
-  --lg-control-size: 36px;
-  --lg-tab-height: 36px;
-  --lg-tab-inset: 0px;
-  --lg-thumb-inset: 3px;
-  width: 100%;
+/* Accessible instant tablist inside Save popover & Type picker (UI-05, zero hidden-slide flicker) */
+.relic-tablist {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  padding: 3px;
   height: 36px;
   border-radius: var(--radius-control);
   corner-shape: squircle;
-}
-
-.relic-segmented > .lg-tab-bar-glass.lg-glass {
-  corner-shape: squircle;
-  background-color: rgba(12, 12, 12, 0.72);
-  background-image: none;
+  background-color: rgba(12, 12, 12, 0.76);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
 }
 
-.relic-segmented > .lg-tab-bar-glass::before,
-.relic-segmented .lg-tab-lens::before {
-  corner-shape: inherit;
-}
-
-.relic-segmented .lg-tab-lens,
-.relic-segmented .lg-tab-tint,
-.relic-segmented .lg-segmented-thumb {
-  border-radius: var(--radius-thumb);
-  corner-shape: squircle;
-}
-
-.relic-segmented .lg-segmented-thumb {
-  background-color: rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-}
-
-.relic-segmented .lg-tab,
-.relic-segmented .lg-tab-copy {
-  height: 36px;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
-}
-
-.relic-segmented .lg-tab {
-  border-radius: var(--radius-control);
-  corner-shape: squircle;
-}
-
-/* Override Glisse's text-box: trim-both cap alphabetic which shifts icon+text flex labels ~2.3px upward */
-.relic-segmented .lg-tab-text {
+.relic-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  text-box: normal;
+  gap: 6px;
+  height: 30px;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: var(--radius-thumb);
+  corner-shape: squircle;
+  background: transparent;
+  color: var(--relic-text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
   line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
-/* Compact 3-segment control inside Capture -> Type tab so it fits cleanly beside Add specimen */
-.relic-segmented-compact.lg-segmented,
-.relic-segmented-compact.lg-segmented[data-size] {
-  --lg-tab-width: 66px;
-  width: auto;
+.relic-tab[aria-selected="true"] {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: var(--relic-text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .relic-tab[aria-selected="false"]:hover {
+    color: var(--relic-text-primary);
+    background-color: rgba(255, 255, 255, 0.06);
+  }
+}
+
+/* Bottom scroll-fade cue inside scrollable cards (UI-09) */
+.relic-scroll-fade {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 36px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(16, 16, 16, 0), rgba(16, 16, 16, 0.94));
+  border-bottom-left-radius: var(--radius-card);
+  border-bottom-right-radius: var(--radius-card);
 }
 
 /* High-contrast monochrome primary filled action (16.9:1 contrast: #111111 ink on solid #F2F2F2 fill) */

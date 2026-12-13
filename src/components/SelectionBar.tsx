@@ -5,12 +5,13 @@ import {
   GlassButtonGroupItem,
   GlassButtonGroupSeparator,
   GlassButtonGroupText,
-} from './liquid-glass';
+} from './liquid-glass/glass-button-group';
 import {
   ArrangeIcon,
   DuplicateIcon,
   ExternalLinkIcon,
   ExtractFrameIcon,
+  FolderIcon,
   InspectIcon,
   TrashIcon,
 } from '../icons/RelicIcons';
@@ -20,6 +21,7 @@ interface SelectionBarProps {
   screenRect: SelectionScreenRect | null;
   inspectorOpen: boolean;
   onInspect: (id: string) => void;
+  onOpenFolder?: (folderId: string) => void;
   onExtractVideoFrame: (item: ReferenceItem) => void;
   onTidySelection: () => void;
   onDuplicate: () => void;
@@ -31,6 +33,7 @@ export function SelectionBar({
   screenRect,
   inspectorOpen,
   onInspect,
+  onOpenFolder,
   onExtractVideoFrame,
   onTidySelection,
   onDuplicate,
@@ -45,12 +48,12 @@ export function SelectionBar({
   const estHalfW = Math.min(vw / 2 - 12, single?.kind === 'video' ? 186 : 148);
   const centerX = screenRect.x + screenRect.width / 2;
   const clampedX = Math.max(estHalfW + 12, Math.min(vw - estHalfW - 12, centerX));
-  // Prefer floating cleanly above selection; if selection is near top edge, place below it
+  // Prefer floating cleanly above selection; if selection is near top edge, place below hover caption (+36px, UI-01)
   const preferTop = screenRect.y - 54;
   const topY =
     preferTop >= 76
       ? preferTop
-      : Math.min(vh - 130, screenRect.y + screenRect.height + 14);
+      : Math.min(vh - 168, screenRect.y + screenRect.height + 36);
 
   return (
     <div
@@ -71,6 +74,16 @@ export function SelectionBar({
       >
         {single ? (
           <>
+            {single.kind === 'folder' && single.folderPortal?.targetFolderId && onOpenFolder && (
+              <GlassButtonGroupItem
+                onClick={() => onOpenFolder(single.folderPortal!.targetFolderId)}
+                data-testid="selection-open-folder"
+                className="!ps-2.5 !pe-3 text-[13px] font-medium text-[#FFFFFF]"
+              >
+                <FolderIcon size={16} />
+                <span>Open</span>
+              </GlassButtonGroupItem>
+            )}
             <GlassButtonGroupItem
               onClick={() => onInspect(single.id)}
               data-testid="selection-inspect"
@@ -145,3 +158,5 @@ export function SelectionBar({
     </div>
   );
 }
+
+export default SelectionBar;

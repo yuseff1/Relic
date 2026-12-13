@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-13",
+  "criteria": [
+    {
+      "id": "AC-001",
+      "title": "Primary-source research across all 7 domains with explicit counter-evidence and license audit",
+      "status": "Verified",
+      "evidence": "docs/foundation/RESEARCH.md"
+    },
+    {
+      "id": "AC-002",
+      "title": "Complete durable engineering memory under docs/foundation/ without altering docs/audit/",
+      "status": "Verified",
+      "evidence": "docs/foundation/README.md through IMPOSSIBLE.md + PERFORMANCE.md + PROGRESS.md"
+    },
+    {
+      "id": "AC-003",
+      "title": "Core SpatialObject envelope + discriminated typed kinds + lossless legacy ReferenceItem codec",
+      "status": "Verified",
+      "evidence": "src/runtime/types.ts; verified by src/runtime/runtime.test.ts"
+    },
+    {
+      "id": "AC-004",
+      "title": "Single authoritative RelicRuntime with serialized queue, idempotency keys, revision preconditions, O(changed) commit-before-history Undo/Redo, and EventBus",
+      "status": "Verified",
+      "evidence": "src/runtime/engine.ts; verified by src/runtime/runtime.test.ts"
+    },
+    {
+      "id": "AC-005",
+      "title": "First-class typed SpatialRelationships persisted atomically with cascade cleanup",
+      "status": "Verified",
+      "evidence": "src/runtime/sqliteStorage.ts & storagePort.ts; verified by differential test in src/runtime/sqlite.test.ts"
+    },
+    {
+      "id": "AC-006",
+      "title": "Default-deny PermissionBroker outside LLM with revocation, CaMeL tainted-data privilege block, disabled OS execution gate, emergency stop, and immutable AuditLog",
+      "status": "Verified",
+      "evidence": "src/runtime/permissions.ts; verified by src/runtime/security.test.ts (5/5 pass)"
+    },
+    {
+      "id": "AC-007",
+      "title": "Decoupled visual vs. execution lifecycles and bounded background job runner with AbortController cancellation",
+      "status": "Verified",
+      "evidence": "src/runtime/engine.ts; verified by src/runtime/runtime.test.ts"
+    },
+    {
+      "id": "AC-008",
+      "title": "Self-describing capability discovery (runtime.describe) returning schemas, permissions, and recovery hints",
+      "status": "Verified",
+      "evidence": "src/runtime/engine.ts; verified by npm run headless & src/runtime/sqlite.test.ts"
+    },
+    {
+      "id": "AC-009",
+      "title": "Real SQLite WAL StoragePort (node:sqlite) with R*Tree, FTS5 BM25, SHA-256 confined blob vault, O(1) patch writes, and PRAGMA integrity_check",
+      "status": "Verified",
+      "evidence": "src/runtime/sqliteStorage.ts; verified by src/runtime/sqlite.test.ts & tools/bench-foundation.ts (10,000x write-amp reduction, 0.417ms R*Tree p50, 0.586ms FTS5 p50)"
+    },
+    {
+      "id": "AC-010",
+      "title": "Differential storage parity proven between Memory/IndexedDB semantics and SQLite WAL",
+      "status": "Verified",
+      "evidence": "src/runtime/sqlite.test.ts differential test"
+    },
+    {
+      "id": "AC-011",
+      "title": "Safe reversible v1/v2->v3 migration with pre-validation, post-check parity, and interrupted-migration rollback",
+      "status": "Verified",
+      "evidence": "src/runtime/migration.ts; verified by src/runtime/sqlite.test.ts"
+    },
+    {
+      "id": "AC-012",
+      "title": "React UI (useLibrarySession) wired to RelicRuntime while preserving 100% of existing design, Demo Studio, IndexedDB persistence, and bundle budgets",
+      "status": "Verified",
+      "evidence": "src/hooks/useLibrarySession.ts; main JS 384.16 kB raw / 117.65 kB gzip, CSS 48.43 kB, 0 node:sqlite leakage, check-relic.mjs pass"
+    },
+    {
+      "id": "AC-013",
+      "title": "Real headless programmatic agent workflow CLI executing end-to-end against SQLite WAL across restart",
+      "status": "Verified",
+      "evidence": "src/runtime/headless.ts & tools/relic-headless.ts; npm run headless ok=true"
+    },
+    {
+      "id": "AC-014",
+      "title": "Comprehensive test suite (unit, property/fuzz, concurrency human+2 agents, failure injection, security, crash recovery) passing 100%",
+      "status": "Verified",
+      "evidence": "npm test: 47/47 tests passed, 0 failed"
+    },
+    {
+      "id": "AC-015",
+      "title": "Reproducible benchmarks measured at 10k, 100k, and 1,000,000 synthetic objects (FlatSpatialIndex SoA vs SpatialIndex vs SQLite R*Tree + write amplification)",
+      "status": "Verified",
+      "evidence": "tools/bench-foundation.ts & docs/foundation/PERFORMANCE.md (1M objects: 36.62 MB typed arrays, 0.006ms p95 viewport query)"
+    },
+    {
+      "id": "AC-016",
+      "title": "Live rendered UI verified via playwright-cli with zero console/page errors and preserved Liquid Glass & PromptBar",
+      "status": "Verified",
+      "evidence": "playwright-cli verified http://localhost:3000/ save+reload persistence (count=1) and http://localhost:3000/?demo=1 Demo Studio fit with 0 console errors"
+    },
+    {
+      "id": "AC-017",
+      "title": "Native Rust/Cargo compilation, Tauri 2 WebView2 Liquid Glass + HWND airspace test, and RTX 5060 60/120 FPS profiling",
+      "status": "Blocked",
+      "evidence": "Unavailable in Linux gVisor container; exact verification packet provided in docs/foundation/LOCAL_CHECKS.md"
+    },
+    {
+      "id": "AC-018",
+      "title": "Native OS process sandboxing (Windows AppContainer / Job Objects) before enabling exec.shell",
+      "status": "Blocked",
+      "evidence": "Unavailable in Linux gVisor container; gated by ISOLATION_UNAVAILABLE and Packet 4 of docs/foundation/LOCAL_CHECKS.md"
+    }
+  ]
+}

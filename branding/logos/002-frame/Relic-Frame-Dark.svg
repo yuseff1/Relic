@@ -1,0 +1,5 @@
+<svg width="1024" height="1024" role="img" aria-label="Relic" xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='#F2F2F2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>
+  <rect width="20" height="20" fill="#101010" stroke="none"/>
+  <path d='M3.5 8V4.5a1 1 0 0 1 1-1H8M16.5 12v3.5a1 1 0 0 1-1 1H12M8 16.5H4.5a1 1 0 0 1-1-1V12'/>
+  <path d='M13.5 2.5h3v3'/>
+</svg>

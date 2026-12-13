@@ -1,7 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from 'glisse';
 import { GlassLayer } from './liquid-glass';
-import { CloseIcon, SearchIcon } from '../icons/RelicIcons';
+import { GooeyInput } from './ui/gooey-input';
+import claudeLogo from '@lobehub/icons-static-svg/icons/claude.svg?url';
+import openaiLogo from '@lobehub/icons-static-svg/icons/openai.svg?url';
+import grokLogo from '@lobehub/icons-static-svg/icons/grok.svg?url';
+import { ModelPicker } from './ui/model-picker';
+import { PromptInput } from './agents/prompt-input';
 
 interface PromptBarProps {
   query: string;
@@ -29,7 +34,18 @@ export function PromptBar({
   isSearchActive,
   inputRef,
 }: PromptBarProps) {
-  const formRef = useRef<HTMLFormElement | null>(null);
+  const [draft, setDraft] = useState('');
+  const [model, setModel] = useState('preview');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const logo = (src: string) => <img src={src} width={16} height={16} alt="" className="relic-model-logo" />;
+  const models = [
+    { id: 'preview', name: 'Choose model', provider: 'Preview', description: 'AI agent not connected yet' },
+    { id: 'claude-opus', name: 'Claude Opus 5.5', provider: 'Anthropic', icon: logo(claudeLogo) },
+    { id: 'claude-sonnet', name: 'Claude Sonnet 5.5', provider: 'Anthropic', icon: logo(claudeLogo) },
+    { id: 'gpt-5', name: 'GPT-5', provider: 'OpenAI', icon: logo(openaiLogo) },
+    { id: 'gpt-5-mini', name: 'GPT-5 mini', provider: 'OpenAI', icon: logo(openaiLogo) },
+    { id: 'grok-4', name: 'Grok 4', provider: 'xAI', icon: logo(grokLogo) },
+  ];
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
@@ -42,27 +58,12 @@ export function PromptBar({
         return;
       }
       e.preventDefault();
-      inputRef.current?.focus();
-      inputRef.current?.select();
+      setSearchOpen(true);
+      requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.select(); });
     };
     window.addEventListener('keydown', onGlobalKey);
     return () => window.removeEventListener('keydown', onGlobalKey);
   }, [inputRef]);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSubmit(query);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      if (query) {
-        onClear();
-      }
-      inputRef.current?.blur();
-    }
-  };
 
   const showZeroState = isSearchActive && totalCount > 0 && matchCount === 0;
 
@@ -90,89 +91,33 @@ export function PromptBar({
         </div>
       )}
 
-      {/* Centered WebGL2 Liquid Glass prompt capsule: matches Save, Library, and Zoom controls */}
-      <div
-        data-glass-host=""
-        data-testid="prompt-bar"
-        className="group/prompt pointer-events-auto relative h-[44px] w-full max-w-[560px] rounded-full border border-white/15 bg-[#161616]/85 text-[#F2F2F2] backdrop-blur-md max-md:mb-[54px] md:w-[min(560px,calc(100vw-380px))]"
-      >
-        {/* First child must be GlassLayer for WebGL2 refraction, bevel & specular rim */}
-        <GlassLayer material="clear" tint={0.72} blur={2} swell={false} optics={PROMPT_GLASS_OPTICS} />
+      <GooeyInput
+        className="pointer-events-auto mb-2"
+        value={query}
+        onValueChange={onQueryChange}
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        inputRef={inputRef}
+        placeholder="Search references…"
+        collapsedWidth={140}
+        expandedWidth={240}
+        onSubmit={() => { onSubmit(query); inputRef.current?.blur(); }}
+        onEscape={onClear}
+      />
+      {isSearchActive && totalCount > 0 && <span className="sr-only" aria-live="polite">{matchCount} of {totalCount} references</span>}
 
-        {/* Subtle focus-within monochrome hairline overlay that sits cleanly over WebGL2 glass */}
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-full ring-0 transition-[box-shadow] duration-150 group-focus-within/prompt:ring-[1.5px] group-focus-within/prompt:ring-white/40"
+      <div data-glass-host="" className="relic-prompt-surface pointer-events-auto relative w-full max-w-[560px] rounded-[24px] border border-white/15 bg-[#161616]/85 text-[#F2F2F2] backdrop-blur-md max-md:mb-[54px] md:w-[min(560px,calc(100vw-380px))]">
+        <GlassLayer material="clear" tint={0.72} blur={2} swell={false} optics={{ ...PROMPT_GLASS_OPTICS, cursorLight: false, pointerLight: false }} />
+        <PromptInput
+          value={draft}
+          onValueChange={setDraft}
+          placeholder="Ask Relic anything…"
+          aria-label="Creative prompt"
+          aria-describedby="relic-agent-status"
+          className="relic-beui-prompt relative z-10 border-0 bg-transparent text-[#F2F2F2]"
+          leadingAction={<ModelPicker models={models} value={model} onChange={setModel} searchable />}
         />
-
-        <form
-          ref={formRef}
-          onSubmit={handleSubmit}
-          role="search"
-          aria-label="Search library"
-          className="relative z-10 flex h-full w-full items-center gap-2.5 ps-4 pe-2.5"
-        >
-          <SearchIcon
-            size={17}
-            className="pointer-events-none shrink-0"
-            style={{ color: 'var(--relic-text-secondary)' }}
-          />
-          <label htmlFor="relic-prompt-input" className="sr-only">
-            Search references or run a canvas command
-          </label>
-          <input
-            id="relic-prompt-input"
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Search references, #tags, kind:video, or /fit"
-            autoComplete="off"
-            spellCheck={false}
-            className="h-full min-w-0 flex-1 bg-transparent py-0 text-[16px] sm:text-[14px] leading-normal outline-none placeholder:text-[#A0A0A0]"
-            style={{ color: 'var(--relic-text-primary)' }}
-            data-testid="prompt-input"
-          />
-
-          {isSearchActive && totalCount > 0 && (
-            <span
-              className="tabular shrink-0 text-[12px]"
-              style={{ color: 'var(--relic-text-secondary)' }}
-              aria-live="polite"
-              data-testid="search-count"
-            >
-              {matchCount} / {totalCount}
-            </span>
-          )}
-
-          {query ? (
-            <button
-              type="button"
-              onClick={() => {
-                onClear();
-                inputRef.current?.focus();
-              }}
-              aria-label="Clear search"
-              data-testid="prompt-clear"
-              className="relic-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
-              style={{ color: 'var(--relic-text-secondary)' }}
-            >
-              <CloseIcon size={15} />
-            </button>
-          ) : (
-            <kbd
-              aria-hidden="true"
-              className="hidden sm:inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 font-sans text-[11px]"
-              style={{
-                backgroundColor: 'rgba(255, 255, 255, 0.10)',
-                color: 'var(--relic-text-secondary)',
-              }}
-            >
-              /
-            </kbd>
-          )}
-        </form>
+        <span id="relic-agent-status" className="sr-only">AI agent not connected yet. Model selection is a preview.</span>
       </div>
     </div>
   );

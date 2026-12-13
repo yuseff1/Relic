@@ -139,11 +139,63 @@ body,
 }
 
 #relic-prompt-input:focus-visible,
+#relic-creative-prompt:focus-visible,
+.relic-beui-prompt textarea:focus-visible,
+.relic-beui-prompt [data-slot="model-picker"] input:focus,
+.relic-beui-prompt [data-slot="model-picker"] input:focus-visible,
+.relic-model-picker input:focus-visible,
 .lg-input input:focus-visible,
 .relic-field:focus-visible {
   outline: none;
   box-shadow: none;
 }
+
+.relic-gooey-surface {
+  background: rgba(25, 25, 25, 0.88);
+  color: #f2f2f2;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow: none;
+}
+.relic-gooey-surface input {
+  appearance: none;
+  -webkit-appearance: none;
+}
+.relic-gooey-surface input::placeholder { opacity: 1; }
+.relic-beui-prompt .relic-send-button {
+  display: grid !important;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #f2f2f2 !important;
+  color: #101010 !important;
+  box-shadow: none !important;
+}
+.relic-beui-prompt .relic-send-button:disabled { opacity: 1; cursor: not-allowed; }
+.relic-model-logo { filter: invert(1); object-fit: contain; }
+
+.relic-beui-prompt textarea {
+  color: var(--relic-text-primary);
+}
+.relic-beui-prompt textarea::placeholder {
+  color: var(--relic-text-secondary);
+}
+.relic-prompt-surface:has(.relic-beui-prompt textarea:focus-visible) {
+  outline: 1px solid rgba(242, 242, 242, 0.45);
+  outline-offset: 2px;
+}
+
+/* Search and model picker live above the canvas without lighting nearby cards. */
+.relic-search-trigger { flex: none; display: grid; place-items: center; width: 28px; height: 28px; color: var(--relic-text-secondary); border: 0; background: transparent; }
+.relic-search-collapsed { max-width: 128px !important; transition: max-width 240ms var(--ease-out); }
+.relic-search-collapsed .relic-search-input { opacity: 0; width: 0; pointer-events: none; }
+.relic-search-collapsed kbd { display: none; }
+.relic-search-open { transition: max-width 240ms var(--ease-out); }
+@media (prefers-reduced-motion: reduce) { .relic-search-open,.relic-search-collapsed { transition: none; } }
 
 .lg-input:focus-within {
   box-shadow: 0 0 0 1.5px var(--relic-input-border-focus);
@@ -157,6 +209,7 @@ body,
 /* Unified Liquid Glass card surface: single clean specular rim, exact 28px concentric outer radius */
 .relic-glass-card.lg-glass {
   border-radius: var(--radius-card);
+  corner-shape: squircle;
   border: 0;
   background-color: rgba(22, 22, 22, 0.84);
   background-image: none;
@@ -170,6 +223,7 @@ body,
 .relic-field {
   width: 100%;
   border-radius: var(--radius-control);
+  corner-shape: squircle;
   background-color: rgba(12, 12, 12, 0.72);
   border: 1px solid var(--relic-input-border);
   color: var(--relic-text-primary);
@@ -200,18 +254,26 @@ body,
   width: 100%;
   height: 36px;
   border-radius: var(--radius-control);
+  corner-shape: squircle;
 }
 
 .relic-segmented > .lg-tab-bar-glass.lg-glass {
+  corner-shape: squircle;
   background-color: rgba(12, 12, 12, 0.72);
   background-image: none;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+.relic-segmented > .lg-tab-bar-glass::before,
+.relic-segmented .lg-tab-lens::before {
+  corner-shape: inherit;
 }
 
 .relic-segmented .lg-tab-lens,
 .relic-segmented .lg-tab-tint,
 .relic-segmented .lg-segmented-thumb {
   border-radius: var(--radius-thumb);
+  corner-shape: squircle;
 }
 
 .relic-segmented .lg-segmented-thumb {
@@ -225,6 +287,11 @@ body,
   font-size: 13px;
   font-weight: 500;
   line-height: 1;
+}
+
+.relic-segmented .lg-tab {
+  border-radius: var(--radius-control);
+  corner-shape: squircle;
 }
 
 /* Override Glisse's text-box: trim-both cap alphabetic which shifts icon+text flex labels ~2.3px upward */
@@ -269,6 +336,7 @@ body,
 .relic-card-cta.lg-button {
   height: 36px;
   border-radius: var(--radius-control);
+  corner-shape: squircle;
   padding-inline: 14px;
   font-size: 13px;
 }

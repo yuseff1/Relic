@@ -137,6 +137,8 @@ export type GlassOptics = {
   mirror?: number
   /** The rim light leans towards the cursor (default true). */
   cursorLight?: boolean
+  /** Whether pointer presses light this surface. */
+  pointerLight?: boolean
   /** The drop shadow: × its strength, softness and offset (each default 1). */
   shadow?: number
   shadowSoftness?: number
@@ -1026,7 +1028,7 @@ export function GlassLayer({
           surface,
           edgeClear: 0.2,
           cursorLight: o?.cursorLight ?? true,
-          pointerLight: true,
+          pointerLight: o?.pointerLight ?? true,
           // What the rim of clear glass mirrors: the page around it. Tinted glass mirrors nothing.
           reflection: !clear ? undefined : {
             height: sh,

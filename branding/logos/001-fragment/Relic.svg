@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="952" height="340" viewBox="14 6 238 85" role="img" aria-labelledby="Relic-title">
+  <title id="Relic-title">Relic</title>
+  <path fill="#F3F3EF" d="M18 86V14H53A26 26 0 0 1 70 59.67L59.5 44.97A8 8 0 0 0 53 32H37V59.4Z"/>
+  <path fill="#F4C676" d="M42 60.8 54 44 84 86H60Z"/>
+  <g transform="translate(-2 0)" fill="#F3F3EF" fill-rule="evenodd">
+    <path d="M140 64H103C104 71 109 74 116 74Q124 74 130 68L139 77Q131 87 115 87C98 87 86 76 86 60S97 33 114 33C131 33 142 45 140 64ZM103 54H124C123 48 119 45 114 45S105 48 103 54Z"/>
+    <path d="M147 14H164V86H147ZM174 34H191V86H174Z"/>
+    <circle cx="182.5" cy="19" r="9.5"/>
+    <path d="M250 47 236 54C234 50 231 48 226 48A12 12 0 0 0 226 72Q233 72 236 66L250 73C246 82 237 87 226 87C209 87 197 76 197 60S209 33 226 33Q243 33 250 47Z"/>
+  </g>
+</svg>

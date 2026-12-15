@@ -1,11 +1,9 @@
 import type { CameraState, ReferenceItem, SpatialFolder, Workspace } from '../types/relic';
 import { DEFAULT_CAMERA, findOpenPlacement } from '../core/camera';
 import { cloneReferences } from '../core/history';
-import { relicStorage } from '../core/storage';
-import type { RelicRuntime } from '../runtime/engine';
+import { RelicRuntime } from '../runtime/engine';
 import {
   HUMAN_UI_ACTOR,
-  referenceItemToSpatialObject,
   rootFolderId,
   spatialObjectToReferenceItem,
   type SpatialObject,
@@ -27,35 +25,6 @@ export const makeId = (prefix: string) =>
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? `${prefix}-${crypto.randomUUID().slice(0, 8)}`
     : `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-
-export async function bootstrapDemoRuntime(
-  existingRuntime: RelicRuntime | null,
-  cachedFixtures: ReferenceItem[] | null,
-  demoWorkspace: Workspace,
-): Promise<{ runtime: RelicRuntime; fixtures: ReferenceItem[]; folders: SpatialFolder[]; rootId: string }> {
-  const [{ loadDemoFixtures }, { MemoryRuntimeStorage }, { RelicRuntime: RuntimeCtor }] = await Promise.all([
-    import('../fixtures/demoStudio'),
-    import('../runtime/storagePort'),
-    import('../runtime/engine'),
-  ]);
-  const fixtures = cachedFixtures ?? (await loadDemoFixtures());
-  const runtime = existingRuntime ?? new RuntimeCtor({ storage: new MemoryRuntimeStorage(), isolationMode: 'browser-preview' });
-  await runtime.init();
-  await runtime.dispatch({ type: 'workspace.create', actor: HUMAN_UI_ACTOR, workspace: demoWorkspace, provenance: { source: 'ui' } });
-  const rootId = rootFolderId(DEMO_WORKSPACE_ID);
-  await runtime.dispatch({
-    type: 'object.replaceAll',
-    workspaceId: DEMO_WORKSPACE_ID,
-    folderId: rootId,
-    actor: HUMAN_UI_ACTOR,
-    objects: fixtures.map((f) => referenceItemToSpatialObject(f)),
-    recordHistory: false,
-    provenance: { source: 'ui' },
-  });
-  runtime.clearWorkspaceHistory(DEMO_WORKSPACE_ID);
-  const folders = await runtime.storage.listFolders(DEMO_WORKSPACE_ID);
-  return { runtime, fixtures: cloneReferences(fixtures), folders, rootId };
-}
 
 export async function loadPersistentWorkspaceState(rt: RelicRuntime, workspaceId: string, fallbackCamera?: CameraState) {
   const wsFolders = await rt.storage.listFolders(workspaceId);
@@ -126,20 +95,6 @@ export async function createFolderSession(params: {
   return { ok: true as const, folders, items, portalObjectId: res.data.portalObject?.id };
 }
 
-export async function downloadLibraryBackup(): Promise<number> {
-  const { blob, referenceCount } = await relicStorage.exportLibraryBlob();
-  const url = URL.createObjectURL(blob);
-  const a = Object.assign(document.createElement('a'), {
-    href: url,
-    download: `relic-library-${new Date().toISOString().slice(0, 10)}.ndjson`,
-  });
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-  return referenceCount;
-}
-
 export async function deleteFolderPortalsSession(
   rt: RelicRuntime,
   workspaceId: string,
@@ -178,4 +133,48 @@ export async function createWorkspaceSession(rt: RelicRuntime, name: string): Pr
   return res.ok ? ws : null;
 }
 
+export const nextZIndex = (list: readonly ReferenceItem[]) =>
+  list.reduce((max, item) => Math.max(max, item.zIndex), 0) + 1;
 
+export async function moveSession(
+  moves: Map<string, { x: number; y: number }>,
+  itemsRef: React.MutableRefObject<ReferenceItem[]>,
+  activeWorkspaceRef: React.MutableRefObject<Workspace>,
+  activeFolderIdRef: React.MutableRefObject<string>,
+  getRt: (id: string) => RelicRuntime,
+  setItems: (items: ReferenceItem[]) => void,
+  demoItemsRef: React.MutableRefObject<ReferenceItem[] | null>,
+  syncHist: (id: string) => void,
+  showToast: (message: string, opts: { tone: 'error'; persist: true }) => void,
+) {
+  const wsId = activeWorkspaceRef.current.id, fid = activeFolderIdRef.current;
+  let z = nextZIndex(itemsRef.current);
+  const patch = new Map<string, { x: number; y: number; zIndex: number }>();
+  for (const item of itemsRef.current) {
+    const pos = moves.get(item.id);
+    if (pos) patch.set(item.id, { ...pos, zIndex: z++ });
+  }
+  if (!patch.size) return false;
+  // The runtime serializes patches per workspace. A rapid second drag must
+  // never replace the whole folder with a snapshot from before the first.
+  const res = await getRt(wsId).dispatch({
+    type: 'object.move', workspaceId: wsId, folderId: fid, actor: HUMAN_UI_ACTOR,
+    moves: Array.from(patch, ([id, pos]) => ({ id, ...pos })),
+    label: 'Move reference', provenance: { source: 'ui' },
+  });
+  if (!res.ok) {
+    showToast(`Could not save move: ${res.error.message}`, { tone: 'error', persist: true });
+    return false;
+  }
+  if (wsId !== activeWorkspaceRef.current.id || fid !== activeFolderIdRef.current) return true;
+  const updatedAt = Date.now();
+  const next = itemsRef.current.map(item => {
+    const pos = patch.get(item.id);
+    return pos ? { ...item, ...pos, updatedAt } : item;
+  });
+  itemsRef.current = next;
+  setItems(next);
+  if (wsId === DEMO_WORKSPACE_ID && fid === rootFolderId(wsId)) demoItemsRef.current = cloneReferences(next);
+  syncHist(wsId);
+  return true;
+}

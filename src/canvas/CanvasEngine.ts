@@ -27,10 +27,11 @@ import {
 } from './ThumbnailCache';
 
 export interface CanvasEngineCallbacks {
+  drawRelations?: (g: CanvasRenderingContext2D, cam: CameraState, width: number, height: number) => void;
   onSelect: (ids: string[]) => void;
   onInspect: (id: string) => void;
   onOpenFolder?: (folderId: string) => void;
-  onMoveCommit: (moves: Map<string, { x: number; y: number }>) => void;
+  onMoveCommit: (moves: Map<string, { x: number; y: number }>) => Promise<boolean>;
   onCameraChange: (cam: CameraState, settled: boolean) => void;
   onSelectionScreenRect: (rect: { x: number; y: number; width: number; height: number } | null) => void;
   onHoverChange?: (id: string | null) => void;
@@ -194,6 +195,39 @@ export class CanvasEngine {
     this.bitmapCache.clear();
   }
 
+  // Drops remain hit-testable at the release point while storage is pending.
+  // Position identity distinguishes successive drags, even to identical coordinates.
+  private pendingDrops = new Map<string, { x: number; y: number }>();
+
+  private projectDrops(): void {
+    for (const [id, position] of this.pendingDrops) {
+      const item = this.itemById.get(id);
+      if (!item) {
+        this.pendingDrops.delete(id);
+        continue;
+      }
+      const preview = { ...item, ...position };
+      this.itemById.set(id, preview);
+      this.spatial.upsert(preview);
+    }
+  }
+
+  private async commitDrop(moves: Map<string, { x: number; y: number }>): Promise<void> {
+    for (const [id, position] of moves) this.pendingDrops.set(id, position);
+    this.projectDrops();
+    let saved = false;
+    try {
+      saved = await this.callbacks.onMoveCommit(moves);
+    } finally {
+      for (const [id, position] of moves) {
+        if (this.pendingDrops.get(id) === position) this.pendingDrops.delete(id);
+      }
+      // On success the projected coordinates stay in place until React publishes
+      // the saved items. On failure restore committed items plus any newer drops.
+      if (!saved && !this.destroyed) this.setItems(this.items);
+    }
+  }
+
   setItems(items: ReferenceItem[]): void {
     this.items = items;
     this.itemById.clear();
@@ -215,6 +249,7 @@ export class CanvasEngine {
     }
     // Incremental O(K log N) R-tree sync (INV-011)
     this.spatial.sync(items);
+    this.projectDrops();
     this.emitSelectionBounds();
     this.markDirty();
   }
@@ -438,7 +473,7 @@ export class CanvasEngine {
       const distPx = Math.hypot(sx - this.pointerDown.sx, sy - this.pointerDown.sy);
 
       if (this.mode === 'idle' && distPx > 4) {
-        if (this.pointerDown.hitItem && !this.spacePressed && this.pointerDown.button === 0) {
+        if (!this.callbacks.drawRelations && this.pointerDown.hitItem && !this.spacePressed && this.pointerDown.button === 0) {
           this.mode = 'drag';
           this.callbacks.onInteractionChange?.('drag');
           this.dragStartPositions.clear();
@@ -588,7 +623,7 @@ export class CanvasEngine {
       this.dragCurrentPositions.clear();
       this.dragStartPositions.clear();
       if (changed) {
-        this.callbacks.onMoveCommit(moves);
+        void this.commitDrop(moves);
       }
       this.emitSelectionBounds();
       this.markDirty();
@@ -609,6 +644,10 @@ export class CanvasEngine {
       return;
     }
 
+    if (this.callbacks.drawRelations && down.hitItem) {
+      this.callbacks.onInspect(down.hitItem.id);
+      return;
+    }
     // Pure click (no drag)
     if (down.hitItem) {
       const now = performance.now();
@@ -1062,6 +1101,7 @@ export class CanvasEngine {
       if (key) this.visibleMediaKeys.add(key);
     }
 
+    this.callbacks.drawRelations?.(g, this.cam, this.vw, this.vh);
     // 1. Subtle relationship threads between extracted video frames and their parent videos
     g.save();
     g.lineWidth = 1;
@@ -1199,7 +1239,7 @@ export class CanvasEngine {
     const isHovered = this.hoverId === item.id && this.mode === 'idle';
 
     // Soft 9-slice shadow only when lifted or hovered
-    if (isDragging || isHovered || isSelected) {
+    if (item.kind !== 'folder' && (isDragging || isHovered || isSelected)) {
       this.drawNineSliceShadow(sx, sy, sw, sh, (isDragging ? 0.95 : isSelected ? 0.72 : 0.5) * alpha);
     }
 
@@ -1233,12 +1273,16 @@ export class CanvasEngine {
           this.drawNoteItem(item, sx, sy, sw, sh);
           break;
         case 'folder':
-          this.drawFolderItem(item, sx, sy, sw, sh);
+          this.drawFolderItem(item, sx, sy, sw, sh, isSelected);
           break;
       }
     }
 
-    // Crisp 1px inset pure-white/10 edge outline for media legibility on #101112
+    // Folders have their own permanent label and selection treatment.
+    if (this.callbacks.drawRelations || item.kind === 'folder') {
+      g.restore();
+      return;
+    }
     g.strokeStyle = PALETTE.imageOutline;
     g.lineWidth = 1;
     g.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
@@ -1624,49 +1668,46 @@ export class CanvasEngine {
     }
   }
 
-  private drawFolderItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
+  private folderArt?: HTMLImageElement;
+
+  private drawFolderItem(item: ReferenceItem, x: number, y: number, w: number, h: number, selected: boolean): void {
+    // All folders share the same static Rare UI artwork. Load only when one is visible.
+    if (!this.folderArt) {
+      const art = new Image();
+      art.onload = () => { if (!this.destroyed) this.markDirty(); };
+      art.src = '/assets/rare-folder.svg';
+      this.folderArt = art;
+    }
     const g = this.ctx;
-    // Matte darkroom spatial folder portal: subtle upper tab band + monochrome interior
-    g.fillStyle = '#141414';
-    g.fillRect(x, y, w, h);
-
-    const tabH = Math.max(8, Math.min(26, Math.round(h * 0.13)));
-    const tabW = Math.max(36, Math.round(w * 0.42));
-    g.fillStyle = '#1D1D1D';
-    g.fillRect(x, y, tabW, tabH);
-    g.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    g.fillRect(x, y + tabH, w, 1);
-
-    if (w < 54 || h < 40) return;
-
-    const pad = Math.max(12, Math.min(24, w * 0.075));
-    const scale = Math.min(1.25, Math.max(0.5, w / 300));
-    const kickerPx = Math.max(9, Math.round(10.5 * scale));
-    g.fillStyle = PALETTE.textMuted;
-    g.font = `500 ${kickerPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-    const count = item.folderPortal?.itemCount;
-    const kicker = typeof count === 'number' && count > 0 ? `Folder · ${count}` : 'Folder';
-    g.fillText(truncateText(g, kicker, tabW - pad), x + pad, y + Math.round(tabH * 0.72));
-
-    const titlePx = Math.max(12, Math.round(17 * scale));
-    g.fillStyle = PALETTE.textPrimary;
-    g.font = `500 ${titlePx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-    const nextY = drawWrappedLines(
-      g,
-      item.title,
-      x + pad,
-      y + tabH + pad + titlePx,
-      w - pad * 2,
-      titlePx * 1.28,
-      2,
-    );
-
-    if (h > 105) {
-      const subPx = Math.max(10, Math.round(12 * scale));
+    const font = Math.min(20, Math.max(11, Math.round(h * 0.08)));
+    const caption = Math.min(h * 0.4, font + 14);
+    const scale = Math.min(w / 348, (h - caption) / 276);
+    const center = x + w / 2;
+    if (this.folderArt.naturalWidth) {
+      g.drawImage(this.folderArt, center - 174 * scale, y + (h - caption) / 2 - 138 * scale,
+        348 * scale, 276 * scale);
+    } else {
       g.fillStyle = PALETTE.textSecondary;
-      g.font = `400 ${subPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-      const summary = item.folderPortal?.summary || item.note || 'Double-click to enter canvas';
-      drawWrappedLines(g, summary, x + pad, nextY + subPx + Math.round(10 * scale), w - pad * 2, subPx * 1.45, 2);
+      g.fillRect(center - 100 * scale, y + 75 * scale, 200 * scale, 145 * scale);
+    }
+    g.font = `500 ${font}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+    const count = item.folderPortal?.itemCount;
+    const suffix = count && w >= 120 ? `  ·  ${count}` : '';
+    const name = truncateText(g, item.title, Math.max(36, w - g.measureText(suffix).width - 12));
+    const labelWidth = g.measureText(name + suffix).width;
+    const left = center - labelWidth / 2;
+    const baseline = y + h - caption + Math.max(font + 4, caption - 4);
+    if (selected) {
+      g.fillStyle = '#494949';
+      g.beginPath();
+      g.roundRect(left - 6, baseline - font - 2, labelWidth + 12, font + 7, 5);
+      g.fill();
+    }
+    g.fillStyle = PALETTE.textPrimary;
+    g.fillText(name, left, baseline);
+    if (suffix) {
+      g.fillStyle = PALETTE.textSecondary;
+      g.fillText(suffix, left + g.measureText(name).width, baseline);
     }
   }
 

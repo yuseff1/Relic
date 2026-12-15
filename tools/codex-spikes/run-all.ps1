@@ -29,21 +29,43 @@ $hw = [ordered]@{
 $hw | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $OutDir "hardware.json") -Encoding UTF8
 Write-Host ("Hardware: {0} | {1} GB RAM | GPU: {2}" -f $hw.cpu, $hw.ramGB, $hw.gpu)
 
-Write-Host "`n[Phase 1] Foundation gates (check-relic, tests, headless SQLite v4, benchmarks, build)..."
-& node tools/check-relic.mjs
-& npm test
-& npm run headless | Tee-Object -FilePath (Join-Path $OutDir "headless-report.json")
-& npm run bench | Tee-Object -FilePath (Join-Path $OutDir "bench-report.json")
-& npm run build
 
-$sqliteLeak = Select-String -Path "dist\assets\*.js" -Pattern "node:sqlite" -Quiet
-if ($sqliteLeak) { throw "FAIL: node:sqlite leaked into browser dist bundle!" }
-Write-Host "    -> dist/ browser bundle clean (0 bytes node:sqlite)."
-
-Write-Host "`n[Phase 2] Native Windows security & isolation verification..."
-& powershell -ExecutionPolicy Bypass -File "tools/codex-spikes/security-verify.ps1" -OutDir $OutDir
-
-Write-Host "`n[Phase 3] Emitting deterministic desktop comparison workload..."
-& node "tools/codex-spikes/desktop-benchmark.mjs" --emit-workload
-
-Write-Host "`nAll automated Phase 1-3 checks passed. See docs/foundation/CODEX_HANDOFF.md for interactive Tauri 2 vs Electron OSR measurements."
+# Keep separate reports even when an independent check fails. Never reuse stale evidence.
+$failed = @()
+$incomplete = @()
+function Invoke-RelicGate([string]$Name, [string[]]$Command, [switch]$Json, [switch]$AllowIncomplete) {
+  $exe = $Command[0]
+  $params = $Command[1..($Command.Count - 1)]
+  $file = Join-Path $OutDir ($Name + $(if ($Json) { '.json' } else { '.log' }))
+  $output = & $exe @params
+  $code = $LASTEXITCODE
+  if ($Name -eq "tests" -and ($output -match "skipped [1-9]|cancelled [1-9]")) { $code = 1 }
+  ($output -join "`n") | Set-Content -Path $file -Encoding utf8
+  if ($code -eq 2 -and $AllowIncomplete) { $script:incomplete += $Name }
+  elseif ($code -ne 0) { $script:failed += $Name }
+  if ($Json -and ($code -eq 0 -or ($code -eq 2 -and $AllowIncomplete))) {
+    $data = ($output -join "`n") | ConvertFrom-Json
+    if ($null -eq $data) { throw "Missing $Name" }
+  }
+  Write-Host "$Name exit $code"
+}
+Invoke-RelicGate check @('node','tools/check-relic.mjs')
+Invoke-RelicGate tests @('npm','test')
+Invoke-RelicGate headless-report @('npm','run','--silent','headless') -Json
+Invoke-RelicGate bench-report @('npm','run','--silent','bench') -Json
+Invoke-RelicGate folders-report @('node','--import','tsx','tools/bench-folders.ts') -Json
+Invoke-RelicGate extended-report @('npm','run','--silent','bench','--','--extended') -Json
+Invoke-RelicGate build @('npm','run','build')
+if ($failed.Count -eq 0) {
+  Invoke-RelicGate performance @('node','tools/perf-gate.mjs',$OutDir)
+} else {
+  $incomplete += 'performance (missing prerequisites)'
+}
+Invoke-RelicGate negative-tests @('node','--test','tools/perf-gate.test.mjs')
+Invoke-RelicGate security @('pwsh','-NoProfile','-File','tools/codex-spikes/security-verify.ps1','-OutDir',$OutDir) -AllowIncomplete
+$env:RELIC_RESULTS = $OutDir
+Invoke-RelicGate workload @('node','tools/codex-spikes/desktop-benchmark.mjs','--emit-workload') -Json
+Invoke-RelicGate desktop @('node','tools/codex-spikes/desktop-benchmark.mjs','--evaluate',$OutDir) -Json -AllowIncomplete
+Write-Host "Failed: $failed | Unverified: $incomplete"
+if ($failed.Count) { exit 1 }
+if ($incomplete.Count) { exit 2 }

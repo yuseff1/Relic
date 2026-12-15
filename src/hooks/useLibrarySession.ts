@@ -13,10 +13,9 @@ import { IndexedDbRuntimeBridge } from '../runtime/indexedDbBridge';
 import { resolveFolderPath } from '../runtime/storagePort';
 import { HUMAN_UI_ACTOR, referenceItemToSpatialObject, rootFolderId, spatialObjectToReferenceItem, type SpatialObject } from '../runtime/types';
 import {
-  DEMO_WORKSPACE_ID, bootstrapDemoRuntime, buildDuplicateItems, createFolderSession, createWorkspaceSession,
-  deleteFolderPortalsSession, downloadLibraryBackup, enterFolderSession, loadPersistentWorkspaceState, makeDemoWorkspace, makeId,
+  DEMO_WORKSPACE_ID, buildDuplicateItems, createFolderSession, createWorkspaceSession,
+  deleteFolderPortalsSession, enterFolderSession, loadPersistentWorkspaceState, makeDemoWorkspace, makeId, moveSession, nextZIndex,
 } from './sessionOps';
-
 export { makeId };
 type ToastOpts = { tone?: 'neutral' | 'error'; actionLabel?: string; onAction?: () => void; persist?: boolean };
 type CommitOpts = { recordHistory?: boolean; confirmToast?: string; allowUndoToast?: boolean; nextSelection?: WorkspaceSelectionState };
@@ -66,7 +65,8 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
   const showToastRef = useRef(showToast); showToastRef.current = showToast;
   const searchClientRef = useRef<WorkerSearchClient | null>(null);
   useEffect(() => { const c = new WorkerSearchClient(setSearchState); searchClientRef.current = c; return () => { c.destroy(); searchClientRef.current = null; }; }, []);
-  useEffect(() => { searchClientRef.current?.syncItems(items); void searchClientRef.current?.query(searchQuery); }, [items, searchQuery]);
+  useEffect(() => { searchClientRef.current?.syncItems(items); }, [items]);
+  useEffect(() => { void searchClientRef.current?.query(searchQuery); }, [items, searchQuery]);
   const resolveAssetBlob = useCallback(async (assetId: string) => {
     const hit = sessionAssetsRef.current.get(assetId);
     if (hit) return hit;
@@ -91,6 +91,7 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
     await flushRef.current();
     onClearSelectionRect(); setSearchQuery(''); setSelectedIds([]); setInspectedId(null); setActiveWorkspaceId(workspaceId);
     if (workspaceId === DEMO_WORKSPACE_ID) {
+      const { bootstrapDemoRuntime } = await import('../fixtures/demoStudio');
       const demo = await bootstrapDemoRuntime(demoRuntimeRef.current, demoItemsRef.current, demoWorkspace);
       demoRuntimeRef.current = demo.runtime; demoItemsRef.current = demo.fixtures;
       setFolders(demo.folders); setActiveFolderId(demo.rootId); activeFolderIdRef.current = demo.rootId;
@@ -191,12 +192,10 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
   const handleRedo = useCallback(() => stepHistory('redo'), [stepHistory]);
   undoRef.current = handleUndo;
 
-  const nextZIndex = useCallback((list: readonly ReferenceItem[]) => list.reduce((m, it) => (it.zIndex > m ? it.zIndex : m), 0) + 1, []);
   const focusReference = useCallback((id: string) => { const t = itemsRef.current.find((it) => it.id === id); if (t) { setSelectedIds([t.id]); engineRef.current?.fitItems([t], inspectedId ? 420 : 0, true); } }, [engineRef, inspectedId]);
-  const handleMoveCommit = useCallback((moves: Map<string, { x: number; y: number }>) => {
-    const now = Date.now(); let z = nextZIndex(itemsRef.current);
-    void commitMutation('Move reference', itemsRef.current.map((it) => { const m = moves.get(it.id); return m ? { ...it, x: m.x, y: m.y, zIndex: z++, updatedAt: now } : it; }));
-  }, [commitMutation, nextZIndex]);
+  const handleMoveCommit = useCallback((moves: Map<string, { x: number; y: number }>) =>
+    moveSession(moves, itemsRef, activeWorkspaceRef, activeFolderIdRef, getRt, setItems, demoItemsRef, syncHist, showToastRef.current),
+  [getRt, syncHist]);
   const handleDeleteIds = useCallback((ids: readonly string[]) => {
     if (!ids.length) return;
     const drop = new Set(ids), portals = itemsRef.current.filter((it) => drop.has(it.id) && it.kind === 'folder' && it.folderPortal?.targetFolderId);
@@ -207,7 +206,7 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
   const handleDuplicateSelected = useCallback(() => {
     const copies = buildDuplicateItems(itemsRef.current, selectedIds, nextZIndex(itemsRef.current)); if (!copies.length) return;
     void commitMutation('Duplicate', [...itemsRef.current, ...copies], { confirmToast: copies.length === 1 ? 'Duplicated reference' : `Duplicated ${copies.length} references`, allowUndoToast: true, nextSelection: { selectedIds: copies.map((c) => c.id), inspectedId } });
-  }, [commitMutation, inspectedId, nextZIndex, selectedIds]);
+  }, [commitMutation, inspectedId, selectedIds]);
   const handleTidyArrange = useCallback(() => {
     const targets = selectedIds.length >= 2 ? itemsRef.current.filter((it) => selectedIds.includes(it.id)) : itemsRef.current; if (targets.length < 2) return;
     const layout = computeTidyArrangement(targets, 32), now = Date.now(), next = itemsRef.current.map((it) => { const p = layout.get(it.id); return p ? { ...it, x: p.x, y: p.y, updatedAt: now } : it; });
@@ -233,10 +232,15 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
     if (!ws) { showToast('Could not create workspace locally.', { tone: 'error', persist: true }); return; }
     const nextList = [...workspaces, ws]; setWorkspaces(nextList); await loadWorkspace(ws.id, nextList); showToast(`Created workspace “${name}”`);
   }, [loadWorkspace, showToast, workspaces]);
-  const handleExportLibrary = useCallback(async () => { try { await flushRef.current(); showToast(`Exported ${await downloadLibraryBackup()} library references`); } catch { showToast('Could not export library backup.', { tone: 'error', persist: true }); } }, [showToast]);
+  const handleExportLibrary = useCallback(async () => { try { await flushRef.current(); showToast(await import('./libraryBackup').then(m => m.downloadLibraryBackup())); } catch { showToast('Could not export library backup.', { tone: 'error', persist: true }); } }, [showToast]);
   const handleImportLibrary = useCallback(async (file: File) => {
-    try { await flushRef.current(); const summary = await relicStorage.importLibraryStream(file), wsList = await relicStorage.listWorkspaces(); setWorkspaces(wsList); await loadWorkspace(wsList[0]?.id || DEFAULT_WORKSPACE_ID, wsList); showToast(`Restored ${summary.itemCount} references across ${summary.workspaceCount} workspaces`); }
-    catch (err) { showToast(err instanceof Error ? err.message : 'Backup file could not be read.', { tone: 'error', persist: true }); }
+    try {
+      await flushRef.current();
+      const {summary, wsList} = await import('./libraryBackup').then(m => m.importLibraryBackup(file));
+      setWorkspaces(wsList);
+      await loadWorkspace(wsList[0]?.id || DEFAULT_WORKSPACE_ID, wsList);
+      showToast(`Restored ${summary.itemCount} references across ${summary.workspaceCount} workspaces`);
+    } catch (err) { showToast(err instanceof Error ? err.message : 'Backup file could not be read.', { tone: 'error', persist: true }); }
   }, [loadWorkspace, showToast]);
   const selectedItems = useMemo(() => items.filter((it) => selectedIds.includes(it.id)), [items, selectedIds]);
   const inspectedItem = useMemo(() => (inspectedId ? items.find((it) => it.id === inspectedId) || null : null), [items, inspectedId]);

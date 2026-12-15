@@ -363,3 +363,19 @@ describe('SqliteRuntimeStorage (WAL + R*Tree + FTS5) — Differential, Crash Rec
     }
   });
 });
+
+it('subtree search applies its limit after excluding higher-ranked siblings', async () => {
+  const storage = new SqliteRuntimeStorage({ dbPath: ':memory:' });
+  await storage.init();
+  try {
+    const ws = 'library-default';
+    const root = (await storage.listFolders(ws))[0];
+    await storage.saveFolder({ ...root, id: 'target', parentFolderId: root.id });
+    await storage.commitPatch({ workspaceId: ws, deleteIds: [], upsert: [
+      ...Array.from({ length: 210 }, (_, i) => makeObj('a' + i, ws, i, 0, 'Typography', [])),
+      { ...makeObj('z', ws, 0, 0, 'Typography', []), folderId: 'target' },
+    ] });
+    const results = await storage.searchObjects(ws, 'Typography', 1, { scope: 'subtree', folderId: 'target' });
+    assert.deepEqual(results.map(r => r.objectId), ['z']);
+  } finally { await storage.close(); }
+});

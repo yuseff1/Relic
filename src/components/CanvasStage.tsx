@@ -20,7 +20,7 @@ interface CanvasStageProps {
   onSelect: (ids: string[]) => void;
   onInspect: (id: string) => void;
   onOpenFolder?: (folderId: string) => void;
-  onMoveCommit: (moves: Map<string, { x: number; y: number }>) => void;
+  onMoveCommit: (moves: Map<string, { x: number; y: number }>) => Promise<boolean>;
   onCameraChange: (cam: CameraState, settled: boolean) => void;
   onSelectionScreenRect: (rect: SelectionScreenRect | null) => void;
   onInteractionChange?: (kind: 'pan' | 'zoom' | 'drag' | null) => void;

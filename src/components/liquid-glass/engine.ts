@@ -1708,19 +1708,46 @@ function createEngine(): GlassEngine | null {
   if (!vs || !fs || !program) return null
   gl.attachShader(program, vs)
   gl.attachShader(program, fs)
+  // Bind the shared triangle before linking so the two programs can compile together.
+  const attr = 0
+  gl.bindAttribLocation(program, attr, 'a')
   gl.linkProgram(program)
-  // A shader's own status is asked for only when linking fails: every such question waits for
-  // the GPU, and a program that linked has answered it.
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    for (const s of [vs, fs]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.warn('[liquid-glass] shader failed to compile', gl.getShaderInfoLog(s))
-    return null
+  const mixShader = MIRROR.fade > 0 ? compile(gl.FRAGMENT_SHADER, MIX) : null
+  const mixing = mixShader && gl.createProgram()
+  if (mixing && mixShader) {
+    gl.attachShader(mixing, vs)
+    gl.attachShader(mixing, mixShader)
+    gl.bindAttribLocation(mixing, attr, 'a')
+    gl.linkProgram(mixing)
   }
-  gl.useProgram(program)
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
-  const attr = gl.getAttribLocation(program, 'a')
-  gl.enableVertexAttribArray(attr)
-  gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
+  // A fence lets the command queue advance. It doesn't prove compilation finished.
+  const linkFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+  if (linkFence) gl.flush()
+  // Request the extension after submitting both links. On WebView2, enabling
+  // it before linking caused repeat launches to recompile the same shaders.
+  const parallel = gl.getExtension('KHR_parallel_shader_compile')
+  let linked = false
+  let frostPassAt: WebGLUniformLocation | null = null
+  const bindPrograms = () => {
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.warn('[liquid-glass] shader link failed', gl.getProgramInfoLog(program))
+      return false
+    }
+    gl.useProgram(program)
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+    gl.enableVertexAttribArray(attr)
+    gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
+
+    gl.uniform1i(gl.getUniformLocation(program, 'uBack'), 0)
+    gl.uniform1i(gl.getUniformLocation(program, 'uFront'), 1)
+    gl.uniform1i(gl.getUniformLocation(program, 'uAround'), 2)
+    gl.uniform1i(gl.getUniformLocation(program, 'uFrostPic'), 3)
+    frostPassAt = gl.getUniformLocation(program, 'uFrostPass')
+    linked = true
+    return true
+  }
+  if (!linkFence && !bindPrograms()) return null
 
   // Shared canvases for textured lenses: what lies beneath, and what rides on top.
   // Each view keeps its own pair of textures, so a frame that only moves the light re-uses them.
@@ -1924,25 +1951,14 @@ function createEngine(): GlassEngine | null {
     for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > GLANCE_APART) return true
     return false
   }
-  /**
-   * What mixes two pictures of the surroundings into a third (MIX), made when glass first takes
-   * such a picture: a program of a few lines and the framebuffer it draws through. null = it could not be
-   * made, and a new picture takes the old one's place at once, as it did.
-   */
+  // Allocate the mix framebuffer on first use. A failed link falls back to an immediate swap.
   let mixer: { program: WebGLProgram; at: WebGLUniformLocation | null; fbo: WebGLFramebuffer; sure: boolean } | null | undefined
   const mixerOf = () => {
     if (mixer !== undefined) return mixer
     mixer = null
-    const shader = compile(gl.FRAGMENT_SHADER, MIX)
-    const mixing = gl.createProgram()
+    if (!mixing || !gl.getProgramParameter(mixing, gl.LINK_STATUS)) return null
     const fbo = gl.createFramebuffer()
-    if (!shader || !mixing || !fbo) return null
-    gl.attachShader(mixing, vs)
-    gl.attachShader(mixing, shader)
-    // The one triangle both programs draw is read from the same place.
-    gl.bindAttribLocation(mixing, attr, 'a')
-    gl.linkProgram(mixing)
-    if (!gl.getProgramParameter(mixing, gl.LINK_STATUS)) return null
+    if (!fbo) return null
     gl.useProgram(mixing)
     gl.uniform1i(gl.getUniformLocation(mixing, 'uWas'), 4)
     gl.uniform1i(gl.getUniformLocation(mixing, 'uNext'), 5)
@@ -2016,9 +2032,6 @@ function createEngine(): GlassEngine | null {
   const POINTER_NEAR = { reach: 48, after: 600 }
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
-  gl.uniform1i(gl.getUniformLocation(program, 'uBack'), 0)
-  gl.uniform1i(gl.getUniformLocation(program, 'uFront'), 1)
-  gl.uniform1i(gl.getUniformLocation(program, 'uAround'), 2)
   /**
    * The frost's own pass. Frost is 32 readings of the page for every pixel of the glass, most of
    * what the GPU does for a frosted card. From `area` device px of glass up, and where the frost
@@ -2031,8 +2044,6 @@ function createEngine(): GlassEngine | null {
    * frosts by a different amount at every point, and keeps the one pass too.
    */
   const FROST_PASS = { area: 150_000, sigma: 5, texel: 2.5, most: 3 }
-  gl.uniform1i(gl.getUniformLocation(program, 'uFrostPic'), 3)
-  const frostPassAt = gl.getUniformLocation(program, 'uFrostPass')
   /** What uFrostPass.x holds now. */
   let frostPassHeld = 0
   const frostPic = { tex: null as WebGLTexture | null, fbo: null as WebGLFramebuffer | null, w: 0, h: 0, broken: false }
@@ -3115,6 +3126,25 @@ function createEngine(): GlassEngine | null {
   const frame = (now: number) => {
     raf = 0
     if (dead) return
+    if (!linked && linkFence) {
+      if (gl.clientWaitSync(linkFence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+        wake()
+        return
+      }
+      if (parallel && (!gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)
+          || (mixing && !gl.getProgramParameter(mixing, parallel.COMPLETION_STATUS_KHR)))) {
+        wake()
+        return
+      }
+      gl.deleteSync(linkFence)
+      if (!bindPrograms()) {
+        dead = true
+        for (const v of views) v.lost()
+        startCoast()
+        engine = null
+        return
+      }
+    }
     const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60
     last = now
     const still = reduced.matches

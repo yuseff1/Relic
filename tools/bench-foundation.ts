@@ -140,7 +140,7 @@ async function runSpatialScaleBenchmark(count: number, compareObjectTree: boolea
   };
 }
 
-async function runSqliteBenchmark(count: number) {
+async function runSqliteBenchmark(count: number, extended = false) {
   const dir = mkdtempSync(join(tmpdir(), 'relic-bench-sql-'));
   const dbPath = join(dir, 'bench.sqlite');
   const storage = new SqliteRuntimeStorage({ dbPath });
@@ -160,13 +160,19 @@ async function runSqliteBenchmark(count: number) {
     const diagBeforePatch = storage.getDiagnostics();
     storage.totalObjectRowsWritten = 0;
     const patchSamples: number[] = [];
-    for (let i = 0; i < 50; i++) {
+    const edits = extended ? 10000 : 50;
+    for (let i = 0; i < edits; i++) {
       const target = { ...objects[i], bounds: { ...objects[i].bounds, x: objects[i].bounds.x + 25 } };
+      if (extended) {
+        target.revision++;
+        target.updatedAt = Date.now();
+        if (i % 2) target.note = 'Selected studio reference ' + i;
+      }
       const t0 = performance.now();
       await storage.commitPatch({ workspaceId: 'library-default', upsert: [target], deleteIds: [] });
       patchSamples.push(performance.now() - t0);
     }
-    const rowsPerPatch = storage.totalObjectRowsWritten / 50;
+    const rowsPerPatch = storage.totalObjectRowsWritten / edits;
     const writeAmpReduction = Number((count / rowsPerPatch).toFixed(0));
 
     // Durable WAL group-commit (50 sequential patches inside 1 atomic WAL transaction)
@@ -200,13 +206,23 @@ async function runSqliteBenchmark(count: number) {
 
     const integrity = await storage.checkIntegrity();
     const diagAfter = storage.getDiagnostics();
+    const reopen: number[] = [];
+    if (extended) {
+      for (let i = 0; i < 7; i++) {
+        await storage.close();
+        const t = performance.now();
+        await storage.init();
+        reopen.push(performance.now() - t);
+      }
+    }
 
     return {
       count,
       journalMode: diagBeforePatch.journalMode,
       bulkInsertMs,
       dbSizeMb: Number((diagBeforePatch.dbBytes / (1024 * 1024)).toFixed(2)),
-      walSizeKbAfter50Patches: Number((diagAfter.walBytes / 1024).toFixed(1)),
+      ...(extended ? { reopen: summarize(reopen), edits } : {}),
+      [extended ? 'walSizeKbAfter10050Patches' : 'walSizeKbAfter50Patches']: Number((diagAfter.walBytes / 1024).toFixed(1)),
       singleItemPatchMs: summarize(patchSamples),
       groupCommit50PatchesMs: { totalMs: batchTotalMs, effectivePerPatchMs: batchPerPatchMs },
       rowsWrittenPerSingleMove: rowsPerPatch,
@@ -230,6 +246,10 @@ async function main() {
     totalRamMb: Math.round(totalmem() / (1024 * 1024)),
     nodeVersion: process.version,
   };
+  if (process.argv.includes('--extended')) {
+    console.log(JSON.stringify(await runSqliteBenchmark(250_000, true), null, 2));
+    return;
+  }
   const hardwareFloor1M = measure32MbFloat64FloorMs();
   const spatial10k = await runSpatialScaleBenchmark(10_000, true);
   const spatial100k = await runSpatialScaleBenchmark(100_000, true);

@@ -29,12 +29,11 @@ function extractTrigrams(text: string): Set<string> {
 /** Incremental trigram + kind inverted search index (Phase 00B / INV-011). */
 export class LocalSearchIndex {
   private readonly docs = new Map<string, IndexedDoc>();
-  private readonly docGrams = new Map<string, Set<string>>();
   private readonly trigrams = new Map<string, Set<string>>();
   private readonly byKind = new Map<ReferenceKind, Set<string>>();
 
   get size(): number { return this.docs.size; }
-  clear(): void { this.docs.clear(); this.docGrams.clear(); this.trigrams.clear(); this.byKind.clear(); }
+  clear(): void { this.docs.clear(); this.trigrams.clear(); this.byKind.clear(); }
   rebuild(items: readonly ReferenceItem[]): void { this.clear(); for (const it of items) this.upsert(it); }
 
   upsert(item: ReferenceItem): void {
@@ -45,7 +44,6 @@ export class LocalSearchIndex {
     if (!kb) { kb = new Set(); this.byKind.set(doc.kind, kb); }
     kb.add(doc.id);
     const grams = extractTrigrams(doc.combined);
-    this.docGrams.set(doc.id, grams);
     for (const g of grams) {
       let post = this.trigrams.get(g);
       if (!post) { post = new Set(); this.trigrams.set(g, post); }
@@ -58,10 +56,10 @@ export class LocalSearchIndex {
     if (!doc) return;
     this.docs.delete(id);
     this.byKind.get(doc.kind)?.delete(id);
-    const grams = this.docGrams.get(id);
-    if (grams) {
-      for (const g of grams) { const p = this.trigrams.get(g); if (p) { p.delete(id); if (!p.size) this.trigrams.delete(g); } }
-      this.docGrams.delete(id);
+    // Recompute only on removal instead of retaining a second set per document.
+    for (const gram of extractTrigrams(doc.combined)) {
+      const posting = this.trigrams.get(gram);
+      if (posting?.delete(id) && !posting.size) this.trigrams.delete(gram);
     }
   }
 
@@ -73,42 +71,33 @@ export class LocalSearchIndex {
     const isActive = parsed.kinds.length > 0 || parsed.tags.length > 0 || parsed.domains.length > 0 || parsed.archiveFilter !== null || parsed.terms.length > 0;
     if (!isActive) return { query: parsed, isActive: false, matchedIds: [] };
 
-    let candidates: Set<string> | null = null;
-    if (parsed.kinds.length > 0) {
-      candidates = new Set();
-      for (const k of parsed.kinds) for (const id of this.byKind.get(k) ?? []) candidates.add(id);
-      if (!candidates.size) return { query: parsed, isActive: true, matchedIds: [] };
+    // Scoring checks every field. Scan just the smallest posting, keeping the
+    // first on ties so equal scores and timestamps retain their prior order.
+    let candidates: ReadonlySet<string> | undefined;
+    if (parsed.kinds.length) {
+      if (parsed.kinds.length === 1) candidates = this.byKind.get(parsed.kinds[0]);
+      else {
+        const union = new Set<string>();
+        for (const kind of parsed.kinds) for (const id of this.byKind.get(kind) ?? []) union.add(id);
+        candidates = union;
+      }
+      if (!candidates?.size) return { query: parsed, isActive: true, matchedIds: [] };
     }
 
-    const postings: Set<string>[] = [];
     for (const term of [...parsed.terms, ...parsed.tags, ...parsed.domains]) {
       if (term.length < 3) continue;
-      for (const g of extractTrigrams(term)) {
-        const post = this.trigrams.get(g);
-        if (!post || !post.size) return { query: parsed, isActive: true, matchedIds: [] };
-        postings.push(post);
+      for (const gram of extractTrigrams(term)) {
+        const post = this.trigrams.get(gram);
+        if (!post?.size) return { query: parsed, isActive: true, matchedIds: [] };
+        if (!candidates || post.size < candidates.size) candidates = post;
       }
-    }
-    if (postings.length > 0) {
-      postings.sort((a, b) => a.size - b.size);
-      let cur = candidates;
-      for (const post of postings) {
-        if (!cur) cur = new Set(post);
-        else {
-          const next = new Set<string>();
-          const [small, large] = cur.size <= post.size ? [cur, post] : [post, cur];
-          for (const id of small) if (large.has(id)) next.add(id);
-          cur = next;
-          if (!cur.size) return { query: parsed, isActive: true, matchedIds: [] };
-        }
-      }
-      candidates = cur;
     }
 
     const scored: Array<{ id: string; score: number; updatedAt: number }> = [];
     for (const id of candidates ?? this.docs.keys()) {
       const doc = this.docs.get(id);
       if (!doc) continue;
+      if (parsed.kinds.length && !parsed.kinds.includes(doc.kind)) continue;
       if (parsed.archiveFilter === 'archived' && doc.archiveStatus !== 'archived-local') continue;
       if (parsed.archiveFilter === 'linked' && doc.archiveStatus !== 'canonical-link') continue;
       if (parsed.tags.length && !parsed.tags.every((qt) => doc.tags.some((t) => t.includes(qt)))) continue;

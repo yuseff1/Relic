@@ -126,7 +126,7 @@ do {
 $killSw.Stop()
 Remove-Item -Force -ErrorAction SilentlyContinue $pidFile
 
-$s1Passed = ($alive.Count -eq 0) -and ($killSw.ElapsedMilliseconds -lt 250)
+$s1Passed = ($allPids.Count -eq 4) -and ($alive.Count -eq 0) -and ($killSw.ElapsedMilliseconds -lt 250)
 Write-Host ("    -> killed {0} PIDs in {1} ms (survivors={2}, pass={3})" -f $allPids.Count, $killSw.ElapsedMilliseconds, $alive.Count, $s1Passed)
 
 Write-Host "[S2] Probing native Windows isolation prerequisites (WSL2 / Hyper-V / ACLs)..."
@@ -143,7 +143,7 @@ try {
 Write-Host "[S3] Running deferred-execution quarantine & path-escape probe..."
 $qJson = (& node $probeScript.Path --quarantine-check) | Out-String
 $qParsed = $qJson | ConvertFrom-Json
-$s3Passed = [bool]$qParsed.ok
+$s3Passed = $LASTEXITCODE -eq 0 -and $qParsed.ok -eq $true -and @($qParsed.checks).Count -eq 5 -and @($qParsed.checks | Where-Object { $_.passed -ne $true }).Count -eq 0
 
 $report = [ordered]@{
   timestamp = (Get-Date).ToString("o")
@@ -161,9 +161,12 @@ $report = [ordered]@{
     recommendedHardening = if ($wslAvailable) { "WSL2 micro-VM for untrusted shell/agent execution + Win32 Job Objects for process-tree bounds" } else { "Enable WSL2 or Windows AppContainer before flipping osIsolationVerified=true" }
   }
   s3_deferredExecutionQuarantine = $qParsed
-  overallPassed = ($s1Passed -and $s3Passed)
+  isolationStatus = 'UNVERIFIED: WSL status does not test filesystem or network isolation'
+  overallPassed = $false
 }
 
 $report | ConvertTo-Json -Depth 6 | Set-Content -Path $reportPath -Encoding UTF8
 Write-Host "Saved security report to $reportPath"
-if (-not $report.overallPassed) { exit 1 }
+if (-not ($s1Passed -and $s3Passed)) { exit 1 }
+Write-Warning $report.isolationStatus
+exit 2

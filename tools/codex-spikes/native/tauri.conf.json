@@ -1,0 +1,11 @@
+{
+  "productName": "Relic Surface Probe",
+  "version": "0.1.0",
+  "identifier": "dev.relic.surfaceprobe",
+  "build": { "frontendDist": "assets" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "label": "main", "width": 1280, "height": 720, "url": "workload.html" }]
+  },
+  "bundle": { "active": false }
+}

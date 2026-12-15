@@ -8,97 +8,9 @@ import {
   validateCaptureUrl,
 } from '../core/capture';
 import { relicStorage } from '../core/storage';
-import { extractSyntheticFrameBlob } from '../core/videoSynthesizer';
 import type { CanvasEngine } from '../canvas/CanvasEngine';
 import { makeId, type LibrarySession } from './useLibrarySession';
-
-function measureImageFile(file: Blob): Promise<{ width: number; height: number }> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const width = img.naturalWidth || 800;
-      const height = img.naturalHeight || 600;
-      URL.revokeObjectURL(url);
-      resolve({ width, height });
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve({ width: 800, height: 600 });
-    };
-    img.src = url;
-  });
-}
-
-function measureVideoFile(
-  file: Blob,
-): Promise<{ width: number; height: number; durationSec: number; posterBlob?: Blob }> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const video = document.createElement('video');
-    video.preload = 'metadata';
-    video.muted = true;
-    video.playsInline = true;
-
-    const cleanup = () => URL.revokeObjectURL(url);
-
-    video.onloadeddata = () => {
-      const width = video.videoWidth || 960;
-      const height = video.videoHeight || 540;
-      const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 8;
-
-      const seekTarget = Math.min(0.5, durationSec * 0.15);
-      video.onseeked = () => {
-        try {
-          const c = document.createElement('canvas');
-          c.width = Math.min(width, 640);
-          c.height = Math.round((c.width * height) / width);
-          const ctx = c.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(video, 0, 0, c.width, c.height);
-            c.toBlob(
-              (posterBlob) => {
-                cleanup();
-                resolve({ width, height, durationSec, posterBlob: posterBlob || undefined });
-              },
-              'image/jpeg',
-              0.85,
-            );
-            return;
-          }
-        } catch {
-          // Fall through without poster
-        }
-        cleanup();
-        resolve({ width, height, durationSec });
-      };
-      video.currentTime = seekTarget;
-    };
-
-    video.onerror = () => {
-      cleanup();
-      resolve({ width: 960, height: 540, durationSec: 8 });
-    };
-
-    video.src = url;
-  });
-}
-
-function fitDisplayDimensions(
-  naturalWidth: number,
-  naturalHeight: number,
-  maxSide = 360,
-): { width: number; height: number } {
-  const safeW = Math.max(1, naturalWidth);
-  const safeH = Math.max(1, naturalHeight);
-  const ratio = safeW / safeH;
-  if (ratio >= 1) {
-    const width = Math.min(maxSide, Math.max(220, Math.round(safeW * 0.4)));
-    return { width, height: Math.max(120, Math.round(width / ratio)) };
-  }
-  const height = Math.min(maxSide, Math.max(220, Math.round(safeH * 0.4)));
-  return { width: Math.max(120, Math.round(height * ratio)), height };
-}
+import { measureImageFile, measureVideoFile, fitDisplayDimensions } from '../core/mediaFile';
 
 export function useCaptureActions(
   session: LibrarySession,
@@ -792,7 +704,7 @@ export function useCaptureActions(
     async (videoItem: ReferenceItem) => {
       if (videoItem.video?.syntheticPreset) {
         const sec = videoItem.video.currentPreviewSec ?? 2.6;
-        const blob = await extractSyntheticFrameBlob(
+        const blob = await (await import('../core/extractFrame')).extractSyntheticFrameBlob(
           sec,
           videoItem.video.durationSec,
           960,

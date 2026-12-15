@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import type { LibrarySession } from '../hooks/useLibrarySession';
+import { useFolderImport } from '../hooks/useFolderImport';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Button, Glass } from './RelicPrimitives';
 import type { SpatialFolder, Workspace } from '../types/relic';
 import { GlassButton } from './liquid-glass/glass-button';
@@ -30,7 +32,12 @@ import {
   UndoIcon,
 } from '../icons/RelicIcons';
 
+const Atlas = lazy(() => import('../atlas/Atlas'));
+const atlasFlag = 'relic.atlas.preview';
+
 interface CornerControlsProps {
+  folderSession: LibrarySession;
+  folderCamera: React.RefObject<{ x: number; y: number }>;
   workspaces: Workspace[];
   activeWorkspace: Workspace;
   demoWorkspace: Workspace;
@@ -64,6 +71,8 @@ interface CornerControlsProps {
 type CaptureTab = 'link' | 'file' | 'note' | 'type' | 'folder';
 
 export function CornerControls({
+  folderSession,
+  folderCamera,
   workspaces,
   activeWorkspace,
   demoWorkspace,
@@ -93,6 +102,9 @@ export function CornerControls({
   onExportLibrary,
   onImportLibrary,
 }: CornerControlsProps) {
+  const folderImport = useFolderImport(folderSession, folderCamera, onCaptureOpenChange);
+  const [atlasEnabled, enableAtlas] = useState(() => localStorage.getItem(atlasFlag) === '1');
+  const [atlasOpen, openAtlas] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [newWsName, setNewWsName] = useState('');
@@ -258,6 +270,8 @@ export function CornerControls({
 
   return (
     <>
+      <input ref={folderImport.input} type="file" hidden multiple {...{ webkitdirectory: '' }}
+        onChange={event => folderImport.fromInput(event.currentTarget.files)} />
       {/* Hidden native file inputs for media import & portable JSON restore */}
       <input
         ref={fileInputRef}
@@ -475,6 +489,15 @@ export function CornerControls({
               <div className="my-3 h-px" style={{ backgroundColor: 'var(--relic-hairline)' }} />
 
               <div className="flex flex-col gap-0.5">
+                <button type="button" role="switch" aria-checked={atlasEnabled} data-testid="atlas-toggle"
+                  className="relic-btn flex min-h-[36px] items-center justify-between px-2.5 text-[13px]"
+                  onClick={() => {
+                    localStorage.setItem(atlasFlag, atlasEnabled ? '0' : '1');
+                    if (atlasEnabled) void import('../atlas/Atlas').then(m=>m.clearAtlas());
+                    enableAtlas(!atlasEnabled);
+                  }}>
+                  Atlas preview <span aria-hidden="true">{atlasEnabled ? 'On' : 'Off'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -502,6 +525,9 @@ export function CornerControls({
         )}
       </div>
 
+      {atlasOpen && <Suspense fallback={null}>
+        <Atlas items={folderSession.items} exit={() => openAtlas(false)}/>
+      </Suspense>}
       {/* TOP RIGHT: Liquid Glass Action Toolbar (Undo, Redo, Tidy, Shortcuts) */}
       <div
         ref={shortcutsTriggerWrapRef}
@@ -511,6 +537,9 @@ export function CornerControls({
           right: 'calc(var(--edge-inset) + env(safe-area-inset-right, 0px))',
         }}
       >
+        {atlasEnabled && !activeWorkspace.isDemo && folderSession.items.some(item => item.kind === 'image') && (
+          <Button data-testid="atlas-open" onClick={() => {setWsOpen(false);onCaptureOpenChange(false);openAtlas(true);}}>Atlas</Button>
+        )}
         <GlassButtonGroup
           aria-label="Canvas history and layout actions"
           material="clear"
@@ -891,7 +920,7 @@ export function CornerControls({
                       className="block text-[12px] font-medium"
                       style={{ color: 'var(--relic-text-secondary)' }}
                     >
-                      Spatial folder name
+                      New folder name
                     </label>
                     <input
                       id="capture-folder-name"
@@ -915,10 +944,15 @@ export function CornerControls({
                       className="relic-field h-[36px] px-3 text-[16px] sm:text-[13px] outline-none"
                     />
                   </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[12px]" style={{ color: 'var(--relic-outline)' }}>
-                      Independent canvas & camera
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    {activeWorkspace.isDemo ? (
+                      <span className="text-[12px] text-[#A8A8A8]">Import in a local workspace</span>
+                    ) : (
+                      <Button type="button" className="relic-card-cta" disabled={folderImport.busy}
+                        data-testid="import-folder" onClick={folderImport.choose}>
+                        {folderImport.busy ? 'Importing…' : 'Import folder…'}
+                      </Button>
+                    )}
                     <Button
                       type="submit"
                       variant="filled"

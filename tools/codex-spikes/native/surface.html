@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8">
+<style>body{background:#242424;color:white;font:16px system-ui;height:150vh}video{display:block;width:100%}</style>
+<label>Native input <input></label><p id="status"></p>
+<script>
+if (location.hash === '#video') {
+  const v = document.createElement('video');
+  v.src = 'test.webm';
+  v.autoplay = v.loop = v.muted = v.controls = true;
+  v.onerror = () => document.querySelector('#status').textContent = 'VIDEO FAILED';
+  document.body.append(v);
+} else {
+  setInterval(() => document.querySelector('#status').textContent = performance.now().toFixed(0), 100);
+}
+</script>

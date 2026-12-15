@@ -105,7 +105,7 @@ function buildWorkloadHtml() {
     function step(now) {
       const dt = now - last;
       last = now;
-      if (deltas.length > 0 || dt < 200) deltas.push(dt);
+      deltas.push(dt);
       const t = (now - start) / 1000;
       cam.x = Math.sin(t * 1.4) * 2400;
       cam.y = Math.cos(t * 1.1) * 1600;
@@ -132,7 +132,43 @@ function buildWorkloadHtml() {
     requestAnimationFrame(step);
   });
 
-  document.getElementById('hud-tr').addEventListener('click', () => { window.__runRelicBench(5000); });
+  const run = document.getElementById('hud-tr');
+  run.addEventListener('click', async () => {
+    run.disabled = true;
+    try { await window.__runRelicBench(10000); } finally { run.disabled = false; }
+  });
+  const mount = window.setSurfaces || (window.__TAURI__ && (active => window.__TAURI__.core.invoke('surfaces', { active })));
+  if (mount) {
+    const toggle = document.getElementById('hud-bl');
+    let active = false;
+    toggle.textContent = 'Mount surfaces';
+    toggle.onclick = async () => {
+      toggle.disabled = true;
+      const start = performance.now();
+      try {
+        if (!active && window.setSurfaces) {
+          for (const i of [0, 1]) {
+            const slot = document.createElement('canvas');
+            slot.id = 'slot' + i;
+            slot.width = 400;
+            slot.height = 300;
+            slot.style.cssText = 'left:' + (440*i) + 'px;top:0;width:400px;height:300px;pointer-events:none';
+            document.body.append(slot);
+          }
+        }
+        await mount(!active);
+        active = !active;
+        if (!active) document.querySelectorAll('canvas[id^=slot]').forEach(s => s.remove());
+        toggle.textContent = active ? 'Release surfaces' : 'Mount surfaces';
+        hudRes.textContent = 'Host command returned in ' + (performance.now()-start).toFixed(1) + ' ms';
+      } catch (e) {
+        hudRes.textContent = 'INVALID RUN: ' + e;
+        return;
+      }
+      toggle.disabled = false;
+    };
+    document.getElementById('hud-tl').onclick = () => { hudRes.textContent = 'HUD hit'; };
+  }
 })();
 </script>
 </body>
@@ -140,21 +176,25 @@ function buildWorkloadHtml() {
 }
 
 export function evaluateShellResult(r) {
+  const positive = n => Number.isFinite(n) && n > 0;
   const checks = {
+    measured: [r.idleRamMB, r.activeBudgetRamMB, r.panZoomP95FrameMs, r.panZoomP99FrameMs].every(positive)
+      && r.panZoomP99FrameMs >= r.panZoomP95FrameMs && Number.isFinite(r.folderSwitchRamReclaimPct)
+      && r.folderSwitchRamReclaimPct <= 100 && Boolean(r.gpu && r.windowsBuild && r.windowsBuild !== 'FILL_FROM_VER'),
     idleRam: r.idleRamMB <= DESKTOP_ACCEPTANCE_GATES.idleRamMB_max,
     activeBudgetRam: r.activeBudgetRamMB <= DESKTOP_ACCEPTANCE_GATES.activeBudgetRamMB_max,
     panZoomP95_60Hz: r.panZoomP95FrameMs <= DESKTOP_ACCEPTANCE_GATES.panZoomP95FrameMs_max,
     panZoomP95_120HzStretch: r.panZoomP95FrameMs <= DESKTOP_ACCEPTANCE_GATES.panZoomTarget120HzP95Ms,
-    airspaceHudOverlap: Boolean(r.airspaceHudOverlapOk),
-    liquidGlassWebgl2: Boolean(r.liquidGlassWebgl2ParityOk),
+    airspaceHudOverlap: r.airspaceHudOverlapOk === true,
+    liquidGlassWebgl2: r.liquidGlassWebgl2ParityOk === true,
     folderReclaim: r.folderSwitchRamReclaimPct >= DESKTOP_ACCEPTANCE_GATES.folderSwitchRamReclaimPct_min,
   };
-  const mandatoryPassed = checks.idleRam && checks.activeBudgetRam && checks.panZoomP95_60Hz && checks.airspaceHudOverlap && checks.liquidGlassWebgl2 && checks.folderReclaim;
+  const mandatoryPassed = checks.measured && checks.idleRam && checks.activeBudgetRam && checks.panZoomP95_60Hz && checks.airspaceHudOverlap && checks.liquidGlassWebgl2 && checks.folderReclaim;
   return { framework: r.framework, mandatoryPassed, checks, metrics: r };
 }
 
 const args = process.argv.slice(2);
-const outDir = resolve('tools/codex-spikes/results');
+const outDir = resolve(process.env.RELIC_RESULTS || 'tools/codex-spikes/results');
 mkdirSync(outDir, { recursive: true });
 
 if (args.includes('--emit-workload')) {
@@ -183,7 +223,10 @@ if (args.includes('--emit-workload')) {
   const dir = resolve(args[args.indexOf('--evaluate') + 1] || outDir);
   const files = readdirSync(dir).filter((f) => f.startsWith('shell-') && f.endsWith('.json') && !f.includes('template'));
   const evaluated = files.map((f) => evaluateShellResult(JSON.parse(readFileSync(join(dir, f), 'utf8'))));
-  console.log(JSON.stringify({ gates: DESKTOP_ACCEPTANCE_GATES, evaluated }, null, 2));
+  const missing = ['tauri2-webview2', 'electron-standard', 'electron-osr'].filter(name => !evaluated.some(e => e.framework === name));
+  console.log(JSON.stringify({ gates: DESKTOP_ACCEPTANCE_GATES, missing, evaluated }, null, 2));
+  if (evaluated.some(e => !e.mandatoryPassed)) process.exitCode = 1;
+  else if (missing.length) process.exitCode = 2;
 } else {
   console.log(JSON.stringify({ usage: ['--emit-workload', '--evaluate <dir>'], gates: DESKTOP_ACCEPTANCE_GATES }, null, 2));
 }

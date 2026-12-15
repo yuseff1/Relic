@@ -1,3 +1,4 @@
+import { rootFolderId } from '../types/relic';
 import type { AssetRecord, CameraState, CapabilityPayloadRecord, ReferenceItem, SpatialFolder, Workspace } from '../types/relic';
 import { DEFAULT_CAMERA } from './camera';
 import type { BackupImportSummary, VaultPort, WorkspacePatchCommit, WorkspacePatchResult } from './vault';
@@ -36,6 +37,8 @@ export class RevisionConflictError extends Error {
 }
 
 export interface RelicStorageAdapter extends VaultPort {
+  listFolderReferences?(workspaceId: string, folderId: string): Promise<ReferenceItem[]>;
+  getReference?(id: string): Promise<ReferenceItem | null>;
   saveReference(item: ReferenceItem): Promise<void>;
   saveReferencesBatch(items: readonly ReferenceItem[]): Promise<void>;
   deleteReferences(ids: readonly string[]): Promise<void>;
@@ -45,24 +48,40 @@ export interface RelicStorageAdapter extends VaultPort {
 }
 
 const DB_NAME = 'relic-library-v1';
-const DB_VERSION = 3;
-const S_WS = 'workspaces';
-const S_FOLDER = 'folders';
-const S_REF = 'references';
-const S_ASSET = 'assets';
+const DB_VERSION = 4;
+export const S_WS = 'workspaces';
+export const S_FOLDER = 'folders';
+export const S_REF = 'references';
+export const S_ASSET = 'assets';
 const S_META = 'meta';
-const S_CAP = 'capability_payloads';
+export const S_CAP = 'capability_payloads';
 export const DEFAULT_WORKSPACE_ID = 'library-default';
 
-function openRelicDb(): Promise<IDBDatabase> {
+export function indexedReference(item: ReferenceItem): ReferenceItem {
+  return item.folderId == null ? { ...item, folderId: rootFolderId(item.workspaceId) } : item;
+}
+
+export function openRelicDb(name = DB_NAME): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') { reject(new Error('Local browser storage (IndexedDB) is unavailable in this environment.')); return; }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
+    const req = indexedDB.open(name, DB_VERSION);
+    req.onupgradeneeded = (event) => {
       const db = req.result;
       if (!db.objectStoreNames.contains(S_WS)) db.createObjectStore(S_WS, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(S_FOLDER)) db.createObjectStore(S_FOLDER, { keyPath: 'id' }).createIndex('byWorkspace', 'workspaceId', { unique: false });
       if (!db.objectStoreNames.contains(S_REF)) db.createObjectStore(S_REF, { keyPath: 'id' }).createIndex('byWorkspace', 'workspaceId', { unique: false });
+      const refs = req.transaction!.objectStore(S_REF);
+      refs.createIndex('byFolder', ['workspaceId', 'folderId']);
+      // Backfill legacy rows in the same atomic upgrade transaction as the index.
+      if (event.oldVersion > 0) {
+        const scan = refs.openCursor();
+        scan.onsuccess = () => {
+          const cursor = scan.result;
+          if (!cursor) return;
+          if (cursor.value.folderId == null) cursor.update(indexedReference(cursor.value));
+          cursor.continue();
+        };
+      }
       if (!db.objectStoreNames.contains(S_ASSET)) db.createObjectStore(S_ASSET, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(S_META)) db.createObjectStore(S_META, { keyPath: 'key' });
       if (!db.objectStoreNames.contains(S_CAP)) {
@@ -77,13 +96,13 @@ function openRelicDb(): Promise<IDBDatabase> {
   });
 }
 
-const txDone = (tx: IDBTransaction): Promise<void> => new Promise((res, rej) => {
+export const txDone = (tx: IDBTransaction): Promise<void> => new Promise((res, rej) => {
   tx.oncomplete = () => res();
   tx.onerror = () => rej(tx.error || new Error('Storage commit failed.'));
   tx.onabort = () => rej(tx.error || new Error('Storage transaction was interrupted.'));
 });
 
-const reqRes = <T>(req: IDBRequest<T>): Promise<T> => new Promise((res, rej) => {
+export const reqRes = <T>(req: IDBRequest<T>): Promise<T> => new Promise((res, rej) => {
   req.onsuccess = () => res(req.result);
   req.onerror = () => rej(req.error || new Error('Storage read failed.'));
 });
@@ -265,6 +284,17 @@ class IndexedDbRelicStorage implements RelicStorageAdapter {
     await txDone(tx);
   }
 
+  async getReference(id: string): Promise<ReferenceItem | null> {
+    const store = (await this.getDb()).transaction(S_REF).objectStore(S_REF);
+    return (await reqRes<ReferenceItem | undefined>(store.get(id))) ?? null;
+  }
+
+  async listFolderReferences(workspaceId: string, folderId: string): Promise<ReferenceItem[]> {
+    const store = (await this.getDb()).transaction(S_REF).objectStore(S_REF);
+    const rows = await reqRes<ReferenceItem[]>(store.index('byFolder').getAll([workspaceId, folderId]));
+    return rows.sort((a, b) => a.zIndex - b.zIndex);
+  }
+
   async listReferences(workspaceId: string): Promise<ReferenceItem[]> {
     const items = await reqRes<ReferenceItem[]>((await this.getDb()).transaction(S_REF, 'readonly').objectStore(S_REF).index('byWorkspace').getAll(workspaceId));
     return items.sort((a, b) => a.zIndex - b.zIndex);
@@ -283,7 +313,7 @@ class IndexedDbRelicStorage implements RelicStorageAdapter {
       }
       let writtenCount = 1;
       for (const id of patch.deleteIds) { refStore.delete(id); writtenCount += 1; }
-      for (const item of patch.upsert) { if (item.workspaceId === patch.workspaceId) { refStore.put(item); writtenCount += 1; } }
+      for (const item of patch.upsert) { if (item.workspaceId === patch.workspaceId) { refStore.put(indexedReference(item)); writtenCount += 1; } }
       const nextRevision = curRev + 1;
       const now = Date.now();
       wsStore.put(wsRecord ? { ...wsRecord, revision: nextRevision, updatedAt: now } : { id: patch.workspaceId, name: 'Library', camera: { ...DEFAULT_CAMERA }, revision: nextRevision, createdAt: now, updatedAt: now });
@@ -316,7 +346,7 @@ class IndexedDbRelicStorage implements RelicStorageAdapter {
       const refStore = tx.objectStore(S_REF);
       const keep = new Set(items.map((it) => it.id));
       for (const old of existing) if (!keep.has(old.id)) refStore.delete(old.id);
-      for (const item of items) refStore.put(item);
+      for (const item of items) refStore.put(indexedReference(item));
       const ws = await reqRes<Workspace | undefined>(wsStore.get(workspaceId));
       if (ws) wsStore.put({ ...ws, revision: (ws.revision ?? 0) + 1, updatedAt: Date.now() });
       await txDone(tx);
@@ -411,7 +441,7 @@ class IndexedDbRelicStorage implements RelicStorageAdapter {
       const tx = db.transaction([S_WS, S_FOLDER, S_REF, S_CAP], 'readwrite');
       for (const ws of wsBatch) if (!ws.isDemo) tx.objectStore(S_WS).put(ws);
       for (const f of folderBatch) tx.objectStore(S_FOLDER).put(f);
-      for (const r of refBatch) tx.objectStore(S_REF).put(r);
+      for (const r of refBatch) tx.objectStore(S_REF).put(indexedReference(r));
       for (const c of capBatch) tx.objectStore(S_CAP).put(c);
       await txDone(tx);
       wsBatch = []; folderBatch = []; refBatch = []; capBatch = [];
@@ -451,7 +481,7 @@ class IndexedDbRelicStorage implements RelicStorageAdapter {
     for (const sa of payload.assets || []) decoded.push({ ...sa, blob: await dataUrlToBlob(sa.dataUrl) });
     const tx = (await this.getDb()).transaction([S_WS, S_REF, S_ASSET], 'readwrite');
     for (const ws of payload.workspaces) if (!ws.isDemo) tx.objectStore(S_WS).put(ws);
-    for (const ref of payload.references) tx.objectStore(S_REF).put(ref);
+    for (const ref of payload.references) tx.objectStore(S_REF).put(indexedReference(ref));
     for (const a of decoded) tx.objectStore(S_ASSET).put(a);
     await txDone(tx);
     return { workspaceCount: payload.workspaces.filter((w) => !w.isDemo).length, itemCount: payload.references.length };

@@ -10,7 +10,7 @@ import {
   type SpatialFolder, type SpatialObject, type SpatialRelationship, type Workspace, type WorldRect,
 } from './types';
 
-/** Browser-safe bridge adapting Relic's IndexedDB storage (v3 with Spatial Folders) to RuntimeStoragePort with zero data loss. */
+/** Browser-safe bridge adapting Relic's IndexedDB storage (v4 with Spatial Folders) to RuntimeStoragePort with zero data loss. */
 export class IndexedDbRuntimeBridge implements RuntimeStoragePort {
   readonly backendName = 'indexeddb' as const;
   private readonly relationships = new Map<string, SpatialRelationship>();
@@ -114,10 +114,16 @@ export class IndexedDbRuntimeBridge implements RuntimeStoragePort {
 
   async listObjects(workspaceId: string, folderId?: string): Promise<SpatialObject[]> {
     const rootId = rootFolderId(workspaceId);
-    const all = (await this.legacy.listReferences(workspaceId)).map((it) => referenceItemToSpatialObject(it));
-    return folderId ? all.filter((o) => (o.folderId ?? rootId) === folderId) : all;
+    const rows = folderId && this.legacy.listFolderReferences
+      ? await this.legacy.listFolderReferences(workspaceId, folderId)
+      : await this.legacy.listReferences(workspaceId);
+    return rows.filter(it => !folderId || (it.folderId ?? rootId) === folderId).map(it => referenceItemToSpatialObject(it));
   }
   async getObject(objectId: string): Promise<SpatialObject | null> {
+    if (this.legacy.getReference) {
+      const row = await this.legacy.getReference(objectId);
+      return row ? referenceItemToSpatialObject(row) : null;
+    }
     for (const ws of await this.legacy.listWorkspaces()) {
       const hit = (await this.legacy.listReferences(ws.id)).find((i) => i.id === objectId);
       if (hit) return referenceItemToSpatialObject(hit);
@@ -140,7 +146,7 @@ export class IndexedDbRuntimeBridge implements RuntimeStoragePort {
     else if (scope === 'subtree' && options?.folderId) allowedFolders = collectSubtreeFolderIds(await this.listFolders(workspaceId), options.folderId);
 
     const hits: RuntimeSearchHit[] = [];
-    for (const o of await this.listObjects(workspaceId)) {
+    for (const o of await this.listObjects(workspaceId, scope === 'current' ? options?.folderId : undefined)) {
       const fid = o.folderId ?? rootId;
       if (allowedFolders && !allowedFolders.has(fid)) continue;
       const hay = `${o.title} ${o.note} ${o.tags.join(' ')} ${o.provenance.domain ?? ''} ${o.kind}`.toLowerCase();
@@ -170,7 +176,7 @@ export class IndexedDbRuntimeBridge implements RuntimeStoragePort {
       this.relationships.set(rel.id, { ...rel });
     }
     if (patch.idempotency) this.idempotency.set(`${patch.workspaceId}:${patch.idempotency.key}`, patch.idempotency.resultJson);
-    if (patch.auditEntry) this.audits.push(patch.auditEntry);
+    if (patch.auditEntry) await this.appendAuditEntry(patch.auditEntry);
     return res;
   }
 

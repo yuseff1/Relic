@@ -180,30 +180,42 @@ export class SqliteRuntimeStorage implements RuntimeStoragePort {
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
 
-    // Idempotent v3 -> v4 upgrade: add folder_id column + backfill + ensure v4 FTS5 table with folder_id column.
-    const objCols = (db.prepare('PRAGMA table_info(spatial_objects)').all() as Array<{ name: string }>).map((c) => c.name);
-    if (!objCols.includes('folder_id')) {
-      db.exec("ALTER TABLE spatial_objects ADD COLUMN folder_id TEXT NOT NULL DEFAULT '';");
-    }
-    db.exec("UPDATE spatial_objects SET folder_id = 'root:' || workspace_id WHERE folder_id = '' OR folder_id IS NULL;");
-    db.exec('CREATE INDEX IF NOT EXISTS idx_objects_ws_folder_z ON spatial_objects(workspace_id, folder_id, z_index) WHERE deleted_at IS NULL;');
-
-    const ftsRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'objects_fts'").get() as { sql: string } | undefined;
-    if (!ftsRow) {
-      db.exec("CREATE VIRTUAL TABLE objects_fts USING fts5(object_id UNINDEXED, workspace_id UNINDEXED, folder_id UNINDEXED, title, note, tags, kind, domain, tokenize = 'unicode61');");
-    } else if (!ftsRow.sql.includes('folder_id')) {
-      db.exec('DROP TABLE objects_fts;');
-      db.exec("CREATE VIRTUAL TABLE objects_fts USING fts5(object_id UNINDEXED, workspace_id UNINDEXED, folder_id UNINDEXED, title, note, tags, kind, domain, tokenize = 'unicode61');");
-      const allObjs = db.prepare('SELECT * FROM spatial_objects WHERE deleted_at IS NULL').all() as Row[];
-      const insFts = db.prepare('INSERT INTO objects_fts (rowid, object_id, workspace_id, folder_id, title, note, tags, kind, domain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-      for (const r of allObjs) {
-        const obj = rowToObj(r);
-        insFts.run(r.rtree_rowid as number, obj.id, obj.workspaceId, obj.folderId ?? rootFolderId(obj.workspaceId), obj.title, obj.note, obj.tags.join(' '), obj.kind, obj.provenance.domain ?? '');
+    // A restart must never repeat the v3 backfill across the entire library.
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // Idempotent v3 -> v4 upgrade: add folder_id column + backfill + ensure v4 FTS5 table with folder_id column.
+      const objCols = (db.prepare('PRAGMA table_info(spatial_objects)').all() as Array<{ name: string }>).map((c) => c.name);
+      if (!objCols.includes('folder_id')) {
+        db.exec("ALTER TABLE spatial_objects ADD COLUMN folder_id TEXT NOT NULL DEFAULT '';");
       }
-    }
+      if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 4').get() || !objCols.includes('folder_id')) {
+        db.exec("UPDATE spatial_objects SET folder_id = 'root:' || workspace_id WHERE folder_id = '' OR folder_id IS NULL;");
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_objects_ws_folder_z ON spatial_objects(workspace_id, folder_id, z_index) WHERE deleted_at IS NULL;');
 
-    db.prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)').run(3, Date.now(), 'Relic Foundation v3');
-    db.prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)').run(4, Date.now(), 'Relic Foundation v4: Spatial Folders');
+      const ftsRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'objects_fts'").get() as { sql: string } | undefined;
+      if (!ftsRow) {
+        db.exec("CREATE VIRTUAL TABLE objects_fts USING fts5(object_id UNINDEXED, workspace_id UNINDEXED, folder_id UNINDEXED, title, note, tags, kind, domain, tokenize = 'unicode61');");
+      } else if (!ftsRow.sql.includes('folder_id')) {
+        db.exec('DROP TABLE objects_fts;');
+        db.exec("CREATE VIRTUAL TABLE objects_fts USING fts5(object_id UNINDEXED, workspace_id UNINDEXED, folder_id UNINDEXED, title, note, tags, kind, domain, tokenize = 'unicode61');");
+        const allObjs = db.prepare('SELECT * FROM spatial_objects WHERE deleted_at IS NULL').all() as Row[];
+        const insFts = db.prepare('INSERT INTO objects_fts (rowid, object_id, workspace_id, folder_id, title, note, tags, kind, domain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        for (const r of allObjs) {
+          const obj = rowToObj(r);
+          insFts.run(r.rtree_rowid as number, obj.id, obj.workspaceId, obj.folderId ?? rootFolderId(obj.workspaceId), obj.title, obj.note, obj.tags.join(' '), obj.kind, obj.provenance.domain ?? '');
+        }
+      }
+
+      db.prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)').run(3, Date.now(), 'Relic Foundation v3');
+      db.prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)').run(4, Date.now(), 'Relic Foundation v4: Spatial Folders');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      db.close();
+      this.db = null;
+      throw error;
+    }
 
     this.nextRtreeId = Number((db.prepare('SELECT COALESCE(MAX(rtree_rowid), 0) AS m FROM spatial_objects').get() as { m: number }).m) + 1;
     if (Number((db.prepare('SELECT COUNT(*) AS c FROM workspaces').get() as { c: number }).c) === 0) {
@@ -419,11 +431,13 @@ export class SqliteRuntimeStorage implements RuntimeStoragePort {
     }
     if (scope === 'subtree' && options?.folderId) {
       const subtree = collectSubtreeFolderIds(await this.listFolders(workspaceId), options.folderId);
-      const raw = s.searchFtsAll.all(workspaceId, fts, Math.max(limit * 4, 200)) as Array<{ object_id: string; folder_id: string; score: number }>;
-      return raw
-        .filter((r) => subtree.has(r.folder_id || rootFolderId(workspaceId)))
-        .slice(0, limit)
-        .map((r) => ({ objectId: r.object_id, folderId: r.folder_id || rootFolderId(workspaceId), score: Number(r.score) }));
+      // Apply scope before LIMIT. A busy sibling can occupy every global top result.
+      const rows = this.reqDb().db.prepare(`SELECT object_id, folder_id,
+        -bm25(objects_fts, 0.0, 0.0, 0.0, 3.0, 1.0, 2.0, 1.0, 1.0) AS score
+        FROM objects_fts WHERE workspace_id = ? AND folder_id IN (SELECT value FROM json_each(?))
+        AND objects_fts MATCH ? ORDER BY score DESC, object_id ASC LIMIT ?`)
+        .all(workspaceId, JSON.stringify([...subtree]), fts, limit);
+      return rows.map(r => ({ objectId: String(r.object_id), folderId: String(r.folder_id), score: Number(r.score) }));
     }
     return (s.searchFtsAll.all(workspaceId, fts, limit) as Array<{ object_id: string; folder_id: string; score: number }>).map((r) => ({
       objectId: r.object_id, folderId: r.folder_id || rootFolderId(workspaceId), score: Number(r.score),

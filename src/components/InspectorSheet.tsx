@@ -5,8 +5,8 @@ import { formatByteSize, formatTimecode } from '../core/capture';
 import {
   extractSyntheticFrameBlob,
   extractVideoElementFrameBlob,
-  renderSyntheticVideoFrame,
-} from '../core/videoSynthesizer';
+} from '../core/extractFrame';
+import { renderSyntheticVideoFrame } from '../core/videoSynthesizer';
 import { RangeSlider } from './liquid-glass/controls/RangeSlider';
 import {
   CloseIcon,
@@ -300,7 +300,7 @@ export function InspectorSheet({
           style={{ borderBottom: '1px solid var(--relic-hairline)' }}
         >
           <div className="min-w-0 flex-1 text-[12px]" style={{ color: 'var(--relic-text-secondary)' }}>
-            <span className="capitalize">{item.kind}</span>
+            <span className="capitalize">{item.kind === 'note' && item.assetId ? 'File' : item.kind}</span>
             <span aria-hidden="true"> · </span>
             <span>{archiveLabel}</span>
           </div>
@@ -567,6 +567,12 @@ export function InspectorSheet({
             )}
           </div>
 
+          {blobUrl && item.provenance.originalFilename && (
+            <a href={blobUrl} download={item.provenance.originalFilename}
+              className="mb-3 inline-flex min-h-8 items-center text-[13px] text-[#F2F2F2] underline underline-offset-4">
+              Download original
+            </a>
+          )}
           {/* Clean unboxed provenance metadata (zero pills) */}
           <div
             className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-4"

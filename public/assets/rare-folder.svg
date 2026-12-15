@@ -1,0 +1,51 @@
+<!-- Adapted from swamimalode07/rare-ui/folder-component, black, closed pose.
+     The clipped soft copy replaces the original CSS backdrop blur. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1044" height="828" viewBox="-13.5 -4 348 276">
+  <defs>
+    <filter id="soft" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <clipPath id="back"><rect width="321" height="270" rx="25"/></clipPath>
+    <g id="card">
+      <rect width="163.078" height="213.262" rx="20" fill="#F1F1F1" />
+      <rect x="0.5" y="0.5" width="162.078" height="212.262" rx="19.5" stroke="#E0E0E0" fill="none" />
+      <rect x="14.1193" y="31.2091" width="134.84" height="11.8892" rx="5.94459" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 60.9939)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 60.9617)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 75.1122)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 75.0801)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 89.2306)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 89.1985)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 103.349)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 103.317)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 117.467)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 117.435)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 131.586)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 131.554)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 145.704)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 145.672)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 159.823)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 159.79)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000409158 0.00201956 0.999998 14.8253 173.941)" fill="#D4D4D4" />
+      <rect width="64.5183" height="5.88276" rx="2.94138" transform="matrix(1 -0.000461045 0.00179228 0.999998 84.4303 173.909)" fill="#D4D4D4" />
+    </g>
+    <g id="contents">
+      <rect width="321" height="270" rx="25"/>
+      <rect width="321" height="270" rx="25" fill="none" stroke="white" stroke-width="9"
+            stroke-opacity=".5" filter="url(#soft)" clip-path="url(#back)"/>
+      <use href="#card" transform="translate(200.5 125) rotate(10) translate(-82 -107)"/>
+      <use href="#card" transform="translate(163.5 115) rotate(2) translate(-82 -107)"/>
+      <use href="#card" transform="translate(120.5 113) rotate(-5) translate(-82 -107)"/>
+    </g>
+    <path id="flap" d="M0 25C0 11.1929 11.1929 0 25 0H136.084C143.044 0 149.689 2.90139 154.42 8.00608L178.08 33.5343C182.811 38.639 189.456 41.5404 196.416 41.5404H296C309.807 41.5404 321 52.7333 321 66.5404V216C321 229.807 309.807 241 296 241H25C11.1929 241 0 229.807 0 216V25Z"/>
+    <clipPath id="front"><use href="#flap" transform="translate(-9 18) scale(1.056 1.05)"/></clipPath>
+  </defs>
+  <use href="#contents"/>
+  <g clip-path="url(#front)">
+    <use href="#contents" filter="url(#soft)"/>
+  </g>
+  <g transform="translate(-9 18) scale(1.056 1.05)">
+    <use href="#flap" fill="#292929" fill-opacity=".25"/>
+    <path d="M25 0.5H136.084C142.905 0.5 149.417 3.3431 154.054 8.3457L177.713 33.874C182.539 39.0808 189.317 42.04 196.416 42.04H296C309.531 42.04 320.5 53.0092 320.5 66.54V216C320.5 229.531 309.531 240.5 296 240.5H25C11.469 240.5 0.5 229.531 0.5 216V25C0.5 11.469 11.469 0.5 25 0.5Z" stroke="#979797" fill="none"/>
+  </g>
+</svg>

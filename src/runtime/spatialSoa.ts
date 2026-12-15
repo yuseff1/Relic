@@ -1,7 +1,7 @@
 /**
  * Canonical Contiguous TypedArray Structure-of-Arrays (SoA) Hilbert BVH.
  * Single spatial index backing both 1M-object runtime queries and CanvasEngine.
- * Uses precomputed Hilbert LUT + 2-pass 256-bucket L1-cache/TLB-friendly LSD radix sort
+ * Uses precomputed Hilbert LUT + stable counting sort
  * on compact (key, index) arrays followed by a single sequential-write gather pass.
  */
 
@@ -129,7 +129,7 @@ export class FlatSpatialIndex {
   }
 
   /**
-   * Builds the packed Hilbert BVH in O(N) using 2-pass 256-bucket L1-friendly LSD radix sort
+   * Builds the packed Hilbert BVH in O(N) using stable counting sort
    * on compact index arrays + single sequential-write gather into the leaf slab.
    */
   finish(): void {
@@ -164,83 +164,28 @@ export class FlatSpatialIndex {
     const boxes = new Float64Array(this.totalNodes * 4);
     const indices = new Uint32Array(this.totalNodes);
 
-    if (!use8Bit) {
-      // Small N (<= 4096): 12-bit single-pass counting sort (16 KB L1 histogram)
-      const counts = new Uint32Array(4096);
-      for (let i = 0, p = 0; i < n; i++, p += 4) {
-        let hx = (((src[p] + src[p + 2]) * 0.5 - minX) * invW) | 0;
-        let hy = (((src[p + 1] + src[p + 3]) * 0.5 - minY) * invH) | 0;
-        if (hx < 0) hx = 0;
-        else if (hx > gridMax) hx = gridMax;
-        if (hy < 0) hy = 0;
-        else if (hy > gridMax) hy = gridMax;
-        const h = lut[(hy << 6) | hx];
-        keys[i] = h;
-        counts[h] += 1;
-      }
-      let off = 0;
-      for (let b = 0; b < 4096; b++) {
-        const c = counts[b];
-        counts[b] = off;
-        off += c;
-      }
-      for (let i = 0, sp = 0; i < n; i++, sp += 4) {
-        const dst = counts[keys[i]]++;
-        const dp = dst * 4;
-        boxes[dp] = src[sp];
-        boxes[dp + 1] = src[sp + 1];
-        boxes[dp + 2] = src[sp + 2];
-        boxes[dp + 3] = src[sp + 3];
-        indices[dst] = i;
-      }
-    } else {
-      // Large N (> 4096): 2-pass 256-bucket LSD radix sort (1 KB L1 histograms, zero TLB thrashing)
-      const cLow = new Uint32Array(256);
-      const cHigh = new Uint32Array(256);
-      for (let i = 0, p = 0; i < n; i++, p += 4) {
-        let hx = (((src[p] + src[p + 2]) * 0.5 - minX) * invW) | 0;
-        let hy = (((src[p + 1] + src[p + 3]) * 0.5 - minY) * invH) | 0;
-        if (hx < 0) hx = 0;
-        else if (hx > 255) hx = 255;
-        if (hy < 0) hy = 0;
-        else if (hy > 255) hy = 255;
-        const h = lut[(hy << 8) | hx];
-        keys[i] = h;
-        cLow[h & 255] += 1;
-        cHigh[h >>> 8] += 1;
-      }
-
-      let oLow = 0;
-      let oHigh = 0;
-      for (let b = 0; b < 256; b++) {
-        const a = cLow[b];
-        cLow[b] = oLow;
-        oLow += a;
-        const h = cHigh[b];
-        cHigh[b] = oHigh;
-        oHigh += h;
-      }
-
-      const tmpIdx = new Uint32Array(n);
-      const tmpKey = new Uint16Array(n);
-      for (let i = 0; i < n; i++) {
-        const k = keys[i];
-        const d = cLow[k & 255]++;
-        tmpIdx[d] = i;
-        tmpKey[d] = k;
-      }
-      for (let i = 0; i < n; i++) {
-        indices[cHigh[tmpKey[i] >>> 8]++] = tmpIdx[i];
-      }
-
-      // Single sequential-write gather into packed leaf boxes
-      for (let i = 0, dp = 0; i < n; i++, dp += 4) {
-        const sp = indices[i] * 4;
-        boxes[dp] = src[sp];
-        boxes[dp + 1] = src[sp + 1];
-        boxes[dp + 2] = src[sp + 2];
-        boxes[dp + 3] = src[sp + 3];
-      }
+    // Counting the entire key range avoids an extra radix pass and two N-sized buffers.
+    const counts = new Uint32Array(lut.length);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const x = Math.max(0, Math.min(gridMax, ((src[p] + src[p + 2]) * 0.5 - minX) * invW | 0));
+      const y = Math.max(0, Math.min(gridMax, ((src[p + 1] + src[p + 3]) * 0.5 - minY) * invH | 0));
+      const h = lut[(y << order) | x];
+      keys[i] = h;
+      counts[h]++;
+    }
+    for (let k = 0, off = 0; k < counts.length; k++) {
+      const count = counts[k];
+      counts[k] = off;
+      off += count;
+    }
+    for (let i = 0; i < n; i++) indices[counts[keys[i]]++] = i;
+    // Single sequential-write gather into packed leaf boxes
+    for (let i = 0, dp = 0; i < n; i++, dp += 4) {
+      const sp = indices[i] * 4;
+      boxes[dp] = src[sp];
+      boxes[dp + 1] = src[sp + 1];
+      boxes[dp + 2] = src[sp + 2];
+      boxes[dp + 3] = src[sp + 3];
     }
 
     this.boxes = boxes;

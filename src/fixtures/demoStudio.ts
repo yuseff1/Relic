@@ -1,4 +1,8 @@
-import type { ReferenceItem, Workspace } from '../types/relic';
+import { cloneReferences } from '../core/history';
+import { MemoryRuntimeStorage } from '../runtime/storagePort';
+import { RelicRuntime } from '../runtime/engine';
+import { HUMAN_UI_ACTOR, referenceItemToSpatialObject, rootFolderId } from '../runtime/types';
+import type { ReferenceItem, SpatialFolder, Workspace } from '../types/relic';
 
 export const DEMO_WORKSPACE_ID = 'demo-studio-fixtures';
 
@@ -281,4 +285,28 @@ export async function loadDemoFixtures(): Promise<ReferenceItem[]> {
   ];
 
   return loadDemoFixtures();
+}
+
+export async function bootstrapDemoRuntime(
+  existingRuntime: RelicRuntime | null,
+  cachedFixtures: ReferenceItem[] | null,
+  demoWorkspace: Workspace,
+): Promise<{ runtime: RelicRuntime; fixtures: ReferenceItem[]; folders: SpatialFolder[]; rootId: string }> {
+  const fixtures = cachedFixtures ?? await loadDemoFixtures();
+  const runtime = existingRuntime ?? new RelicRuntime({ storage: new MemoryRuntimeStorage(), isolationMode: 'browser-preview' });
+  await runtime.init();
+  await runtime.dispatch({ type: 'workspace.create', actor: HUMAN_UI_ACTOR, workspace: demoWorkspace, provenance: { source: 'ui' } });
+  const rootId = rootFolderId(DEMO_WORKSPACE_ID);
+  await runtime.dispatch({
+    type: 'object.replaceAll',
+    workspaceId: DEMO_WORKSPACE_ID,
+    folderId: rootId,
+    actor: HUMAN_UI_ACTOR,
+    objects: fixtures.map((f) => referenceItemToSpatialObject(f)),
+    recordHistory: false,
+    provenance: { source: 'ui' },
+  });
+  runtime.clearWorkspaceHistory(DEMO_WORKSPACE_ID);
+  const folders = await runtime.storage.listFolders(DEMO_WORKSPACE_ID);
+  return { runtime, fixtures: cloneReferences(fixtures), folders, rootId };
 }

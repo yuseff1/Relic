@@ -14,6 +14,8 @@ const LazySelectionBar = lazy(() => import('./components/SelectionBar'));
 const LazyInspectorSheet = lazy(() => import('./components/InspectorSheet'));
 const LazyPromptBar = lazy(() => import('./components/PromptBar'));
 
+import { desktop } from './desktop';
+
 export function App() {
   const [selectionRect, setSelectionRect] = useState<SelectionScreenRect | null>(null);
   const [zoomPercent, setZoomPercent] = useState<number>(Math.round(DEFAULT_CAMERA.z * 100));
@@ -69,6 +71,13 @@ export function App() {
     },
     [session.runtime],
   );
+
+  const verificationStarted = useRef(false);
+  useEffect(() => {
+    if (!session.ready || !desktop || !('__RELIC_VERIFY__' in window) || verificationStarted.current) return;
+    verificationStarted.current = true;
+    void import('./desktopVerification').then(m => m.verify(session, capture));
+  }, [session, capture]);
 
   const isEmpty = session.ready && session.items.length === 0;
   const isNestedFolder = session.folderPath.length > 1;
@@ -131,6 +140,8 @@ export function App() {
       {/* Four-corner floating controls (code-split Liquid Glass HUD) */}
       <Suspense fallback={null}>
         <LazyCornerControls
+          folderSession={session}
+          folderCamera={cameraRef}
           workspaces={session.workspaces}
           activeWorkspace={session.activeWorkspace}
           demoWorkspace={session.demoWorkspace}
@@ -215,7 +226,7 @@ export function App() {
             onExtractFrame={(parent, blob, sec, w, h) =>
               void capture.handleExtractFrame(parent, blob, sec, w, h)
             }
-            onFetchPreview={capture.handleFetchPreview}
+            onFetchPreview={desktop ? undefined : capture.handleFetchPreview}
             onFocusItem={(id) => {
               session.focusReference(id);
               session.setInspectedId(id);

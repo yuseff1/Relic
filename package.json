@@ -1,12 +1,14 @@
 {
   "name": "relic",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.7",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "desktop:build": "tauri build --bundles nsis -- --locked",
+    "desktop:test": "cargo test --manifest-path src-tauri/Cargo.toml --release --locked",
     "start": "node server.ts",
-    "build": "tsc --noEmit && NODE_ENV=production vite build",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 3000 --host 0.0.0.0",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/core/*.test.ts src/server/*.test.ts src/runtime/*.test.ts",
@@ -17,6 +19,7 @@
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
     "@lobehub/icons-static-svg": "^1.107.0",
+    "@tauri-apps/api": "2.13.0",
     "@ui-sdk/core": "0.1.0-beta.13",
     "@ui-sdk/react": "0.1.0-beta.13",
     "clsx": "^2.1.1",
@@ -29,11 +32,13 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",
+    "@tauri-apps/cli": "2.13.1",
     "@types/express": "^5.0.6",
     "@types/node": "^22.14.0",
     "@types/react": "^19.0.12",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.4.1",
+    "fake-indexeddb": "6.2.4",
     "tailwindcss": "^4.1.4",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",

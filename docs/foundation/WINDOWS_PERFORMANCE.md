@@ -1,0 +1,28 @@
+# Windows performance record · 2026-12-13
+
+Reproduced on f01f75e and the local working tree, Node 24.13, Ryzen 5 5500, 15.9 GiB RAM, NVMe, RTX 5060. No graphics measurements. Original results remain in Relic-f01f75e-local. Raw logs and isolated copies are in the sibling Relic-perf directory under Documents/Codex on the test PC. No customer data was used.
+
+## Reproduce
+
+From the repository root, use Bun 1.3.14 with `bun install --frozen-lockfile --ignore-scripts`. The previous lock was unreadable by this Bun version and missing manifest dependencies. Bun regenerated it when adding fake-indexeddb as a dev dependency. The paired source runs used the same local toolchain. No npm lock exists.
+
+Run `pwsh -NoProfile -File tools/codex-spikes/run-all.ps1 -OutDir <fresh-directory>`. This launches no browser. Exit 1 means at least one failure. Exit 2 means incomplete evidence with no other failures. Read each independent result. The security report always marks host isolation unverified until there is an actual isolation experiment. WSL availability, four terminated test processes and the five guard examples cannot certify it. Keep privileged execution off.
+
+- `npm test` exercises the application. `node --test tools/perf-gate.test.mjs` after the build exercises verification with valid, missing, invalid and deliberately slow samples.
+- `npm run --silent bench` retains the original synthetic workload. Compare with `git show f01f75e:tools/bench-foundation.ts`. For fair comparisons copy the same harness into an isolated source snapshot and use the same test dependencies. Alternate order when repeating. Do not mix concurrent benchmarks.
+- `node --import tsx tools/bench-folders.ts` measures six counts from 100 to 1M with sparse, dense, clustered and overlapping geometry, plus synthetic IndexedDB reads and runtime entry at three workspace sizes. No React commit, actual browser disk IO or paint is timed. The first request follows fixture insertion, so it is not cold disk startup.
+- `npm run --silent bench -- --extended` seeds 250,000 synthetic objects, makes 10,000 single commits changing bounds and alternating notes, runs one batch of 50, 100 viewport queries, 50 repeated searches and 7 database reopen operations. The page cache stays warm. A maximum or p99 based on 50 samples is noisy. The gate reports the batch total and amortized cost separately, enforcing the stricter interpretation until the original 0.5 ms requirement is resolved.
+- The report distinguishes current regression gates from stretch targets. The 25 ms p99 edit guard is a provisional regression limit based on the 20.288 ms paired baseline, not a shipping objective.
+
+## Decisions and measured outcomes
+
+- Opening 40 items out of 10,000 formerly read, sorted and converted the entire workspace. The compound folder index and primary-key lookups remove this work. Warm runtime entry p95 in fake-indexeddb (20 entries per process) was 71.20 ms before and 1.69 / 1.35 ms after. Folder read p95 alone fell from 72.03 to 0.52 ms in the final pair. The migration test starts at v3, covers missing folder IDs, moves, same folder ID in two workspaces and fails on a workspace scan.
+- IndexedDB now opens v4. Existing root references are normalized atomically on upgrade. All import and patch paths populate the key. Back up before rollout. An older client explicitly requesting v3 cannot open an upgraded database. Test browser upgrades with a disposable copy, including blocked upgrades, quota and export/restore, before wider deployment.
+- SQLite v4 restarts were scanning the object table for a completed migration. Keep the migration transactional and check its marker. Reopen p50 on a 174 MiB database went from 110.754 ms to 3.696 ms in the paired run. Subtree search now filters before LIMIT, tested with 210 globally higher-ranked siblings.
+- Stable counting sort removes two arrays (6,000,000 bytes at 1M, less the larger histogram) and the extra radix pass. Five fresh processes per revision with the original benchmark gave median total build 151.23 → 129.19 ms and finish 73.58 → 50.04 ms. Individual totals varied from 121–184 and 115–180 ms respectively. The final index still occupies 36.62 MiB. Keep for simpler code and deterministic scratch savings. The full build includes random number generation and insertion. A query returning a million overlapping rows took 21.87 ms at p95 in one run, unlike the usual sparse viewport with around 15 hits.
+- SQLite WAL checkpoint experiments were rejected. At 256 pages edit p95 reached 4.57 ms. At 2048 pages p99 reached 2.93 ms but max was 55.31 ms and WAL grew from roughly 5 to 9.4 MiB. One run each cannot justify a production setting change. No durability changes.
+- CanvasEngine schedules another draw when busy. Liquid Glass has independent frame scheduling. Media decoding and GPU lifetime require actual rendered profiling. The in-memory audit path now uses the same existing 2,000-entry policy for patch and ordinary entries. Long-running job history and replay data still need retention and persistence design. No claim of bounded total memory.
+
+## Last complete run
+
+The Windows build, headless workflow, all 64 application tests and both negative controls passed. SQLite integrity passed. The runner exited 1 because the 1M build was 188.12 ms and one 50-edit batch was 4.041 ms total. Security and desktop exited 2. See [the open measurements](../../IMPOSSIBLE.md) and [native probe protocol](../../tools/codex-spikes/native/README.md). Local evidence is under Relic-perf/validated. No privileged execution or framework selection was enabled.

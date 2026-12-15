@@ -1,0 +1,20 @@
+.atlas {
+  position: fixed; inset: 0; width: 100vw; height: 100dvh;
+  max-width: none; max-height: none; padding: 0; margin: 0; border: 0;
+  overflow: hidden; background: #101010; color: #f2f2f2; font-size: 13px;
+  color-scheme: dark;
+}
+.atlas-stage { display: block; width: 100%; height: 100%; touch-action: none; }
+.atlas-stage:focus-visible { outline: 2px solid #999; outline-offset: -3px; }
+.atlas-head { position: absolute; inset: 16px 16px auto; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
+.atlas-head > * { pointer-events: auto; }
+.atlas select { background: #262626; padding: 6px 8px; border-radius: 12px; }
+.atlas-foot { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(520px, 94vw); text-align: center; }
+.atlas-info { display: grid; gap: 7px; padding: 10px 14px; line-height: 18px; grid-template-columns: minmax(0,1fr); }
+.atlas-missing {position:absolute; top:78px; left:16px; max-height:40vh; max-width:70vw; overflow:auto; background:#191919; padding:10px; border-radius:12px; overflow-wrap:anywhere;}
+.atlas-missing summary { cursor:pointer; }
+@media (max-width: 430px) {
+  .atlas-head { inset: 10px 8px auto; }
+  .atlas-head strong {display:none;}
+  .atlas-info {font-size:12px;}
+}

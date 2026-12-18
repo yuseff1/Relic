@@ -10,7 +10,9 @@ export const liveBackdropState = {
   canvas: null as HTMLCanvasElement | null,
   rect: { left: 0, top: 0, width: 0, height: 0 },
   version: 0,
+  syncFlushes: 0,
   listeners: new Set<(rects?: readonly BackdropRect[]) => void>(),
+  flush: null as (() => void) | null,
 };
 
 export function registerGlassBackdropCanvas(canvas: HTMLCanvasElement | null) {
@@ -21,6 +23,10 @@ export function registerGlassBackdropCanvas(canvas: HTMLCanvasElement | null) {
   } else {
     liveBackdropState.rect = { left: 0, top: 0, width: 0, height: 0 };
   }
+}
+
+export function registerGlassBackdropFlush(fn: (() => void) | null) {
+  liveBackdropState.flush = fn;
 }
 
 export function notifyGlassBackdropChanged(occupiedRects?: readonly BackdropRect[]) {
@@ -34,4 +40,7 @@ export function notifyGlassBackdropChanged(occupiedRects?: readonly BackdropRect
     liveBackdropState.rect.height = canvas.clientHeight;
   }
   for (const notify of liveBackdropState.listeners) notify(occupiedRects);
+  if (liveBackdropState.flush) {
+    liveBackdropState.flush();
+  }
 }

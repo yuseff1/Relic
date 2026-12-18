@@ -50,7 +50,7 @@ import {
 } from 'react'
 
 import type { GlassTempo } from './engine'
-import { GLASS_REVEAL, GlassLayer, GlassReveal, GlassSwap, followGlass, type GlassMaterial } from './glass-layer'
+import { GLASS_REVEAL, GlassLayer, GlassReveal, GlassSwap, followGlass, type GlassMaterial, type GlassOptics } from './glass-layer'
 import { GlassPopupAnchor, GlassPopupContext } from './glass-popup'
 
 export type GlassButtonGroupSize = 'sm' | 'md' | 'lg'
@@ -66,6 +66,8 @@ export type GlassButtonGroupProps = {
   material?: GlassMaterial
   /** Clear glass: how much tint covers the backdrop (0–1). */
   tint?: number
+  /** Optical tuning for refraction, bevel rim shine, saturation, and shadow. */
+  optics?: GlassOptics
   /** Stops every item from being used. They stay reachable with the arrow keys, so the group keeps its tab stop. */
   disabled?: boolean
   /** Whether the arrow keys wrap from the last item to the first (default true). Set on the outermost group. */
@@ -161,6 +163,7 @@ export function GlassButtonGroup({
   size = 'md',
   material = 'tinted',
   tint,
+  optics,
   disabled,
   loop,
   tempo,
@@ -182,6 +185,7 @@ export function GlassButtonGroup({
   const white = material === 'tinted' && !/(^|\s)!?bg-/.test(className) ? WHITE : ''
   // Any `rounded-*` class of your own replaces the group's corners.
   const corners = /(^|\s)!?rounded-/.test(className) ? '' : vertical ? bodies[size].stacked : 'rounded-full'
+  const layerOptics = vertical ? (optics ? { ...optics, ...STACKED } : STACKED) : optics
   return (
     <Frame
       orientation={orientation}
@@ -194,7 +198,7 @@ export function GlassButtonGroup({
       {...rest}
     >
       {/* The glass layer must be the host's first child. */}
-      {popup ? <GlassPopupAnchor popup={popup} /> : <GlassLayer material={material} tint={tint} optics={vertical ? STACKED : undefined} />}
+      {popup ? <GlassPopupAnchor popup={popup} /> : <GlassLayer material={material} tint={tint} optics={layerOptics} />}
       <GroupContext.Provider value={{ size, vertical }}>{children}</GroupContext.Provider>
     </Frame>
   )
@@ -205,7 +209,7 @@ export function GlassButtonGroupItem({ children, asChild = false, reveal, classN
   const { size } = useContext(GroupContext)
   const bar = useContext(Bar)
   // No fill of its own, under the pointer either: the glass answers for the whole group.
-  const classes = `inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full ${items[size]} outline-none focus-visible:ring-2 focus-visible:ring-[#3291FF] disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40 [&_svg]:shrink-0`
+  const classes = `inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full ${items[size]} outline-none focus-visible:ring-2 focus-visible:ring-[var(--relic-accent)] disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40 [&_svg]:shrink-0`
   // An icon whose word comes in beside it (`reveal`): square at rest, with its padding once open
   // (or wherever the page keeps the word shown, `--glass-open`).
   // The body grows with it and the bodies beside it are pushed along, so their glass follows.

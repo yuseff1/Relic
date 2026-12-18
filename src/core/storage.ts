@@ -1,6 +1,7 @@
 import { rootFolderId } from '../types/relic';
 import type { AssetRecord, CameraState, CapabilityPayloadRecord, ReferenceItem, SpatialFolder, Workspace } from '../types/relic';
 import { DEFAULT_CAMERA } from './camera';
+import { computeBlobSha256 } from './sha256';
 import type { BackupImportSummary, VaultPort, WorkspacePatchCommit, WorkspacePatchResult } from './vault';
 
 export type { BackupImportSummary, VaultPort, WorkspacePatchCommit, WorkspacePatchResult };
@@ -16,12 +17,13 @@ export interface LibraryExportPayload {
 }
 
 export type NdjsonBackupRecord =
-  | { type: 'header'; schemaVersion: 2; exportedAt: number }
+  | { type: 'header'; schemaVersion: 2; exportedAt: number; manifestRequired?: boolean }
   | { type: 'workspace'; workspace: Workspace }
   | { type: 'folder'; folder: SpatialFolder }
   | { type: 'reference'; reference: ReferenceItem }
   | { type: 'asset'; id: string; mimeType: string; byteSize: number; contentHash: string; width: number; height: number; createdAt: number; base64: string }
-  | { type: 'capability-payload'; record: CapabilityPayloadRecord };
+  | { type: 'capability-payload'; record: CapabilityPayloadRecord }
+  | { type: 'manifest'; schemaVersion: 2; workspaceCount: number; folderCount: number; referenceCount: number; capabilityPayloadCount: number; assetCount: number; contentDigest: string };
 
 export class RevisionConflictError extends Error {
   readonly workspaceId: string;
@@ -139,7 +141,13 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
 const assetLine = async (a: AssetRecord): Promise<string> =>
   `${JSON.stringify({ type: 'asset', id: a.id, mimeType: a.mimeType, byteSize: a.byteSize, contentHash: a.contentHash, width: a.width, height: a.height, createdAt: a.createdAt, base64: await blobToBase64(a.blob) } satisfies NdjsonBackupRecord)}\n`;
 
-/** Pure NDJSON v2 backup part builder (INV-008). */
+/** Deterministic SHA-256 digest over all NDJSON lines preceding the manifest footer. */
+export async function computeBackupLinesDigest(lines: readonly string[]): Promise<string> {
+  const normalized = lines.map((l) => (l.endsWith('\n') ? l : `${l}\n`));
+  return computeBlobSha256(new Blob(normalized, { type: 'text/plain' }));
+}
+
+/** Pure NDJSON v2 backup part builder (INV-008) with optional trailing integrity manifest. */
 export async function buildNdjsonBackupParts(
   workspaces: readonly Workspace[],
   references: readonly ReferenceItem[],
@@ -147,14 +155,35 @@ export async function buildNdjsonBackupParts(
   capabilityPayloads: readonly CapabilityPayloadRecord[] = [],
   exportedAt = Date.now(),
   folders: readonly SpatialFolder[] = [],
+  options?: { includeManifest?: boolean },
 ): Promise<string[]> {
-  const parts: string[] = [`${JSON.stringify({ type: 'header', schemaVersion: 2, exportedAt } satisfies NdjsonBackupRecord)}\n`];
-  const liveWsIds = new Set(workspaces.filter((w) => !w.isDemo).map((w) => w.id));
-  for (const ws of workspaces) if (!ws.isDemo) parts.push(`${JSON.stringify({ type: 'workspace', workspace: ws } satisfies NdjsonBackupRecord)}\n`);
-  for (const folder of folders) if (liveWsIds.has(folder.workspaceId)) parts.push(`${JSON.stringify({ type: 'folder', folder } satisfies NdjsonBackupRecord)}\n`);
+  const includeManifest = Boolean(options?.includeManifest);
+  const header: NdjsonBackupRecord = includeManifest
+    ? { type: 'header', schemaVersion: 2, exportedAt, manifestRequired: true }
+    : { type: 'header', schemaVersion: 2, exportedAt };
+  const parts: string[] = [`${JSON.stringify(header)}\n`];
+  const liveWorkspaces = workspaces.filter((w) => !w.isDemo);
+  const liveWsIds = new Set(liveWorkspaces.map((w) => w.id));
+  const liveFolders = folders.filter((f) => liveWsIds.has(f.workspaceId));
+  for (const ws of liveWorkspaces) parts.push(`${JSON.stringify({ type: 'workspace', workspace: ws } satisfies NdjsonBackupRecord)}\n`);
+  for (const folder of liveFolders) parts.push(`${JSON.stringify({ type: 'folder', folder } satisfies NdjsonBackupRecord)}\n`);
   for (const ref of references) parts.push(`${JSON.stringify({ type: 'reference', reference: ref } satisfies NdjsonBackupRecord)}\n`);
   for (const record of capabilityPayloads) parts.push(`${JSON.stringify({ type: 'capability-payload', record } satisfies NdjsonBackupRecord)}\n`);
   for (const asset of assets) parts.push(await assetLine(asset));
+  if (includeManifest) {
+    const contentDigest = await computeBackupLinesDigest(parts);
+    const manifest: NdjsonBackupRecord = {
+      type: 'manifest',
+      schemaVersion: 2,
+      workspaceCount: liveWorkspaces.length,
+      folderCount: liveFolders.length,
+      referenceCount: references.length,
+      capabilityPayloadCount: capabilityPayloads.length,
+      assetCount: assets.length,
+      contentDigest,
+    };
+    parts.push(`${JSON.stringify(manifest)}\n`);
+  }
   return parts;
 }
 
@@ -413,12 +442,32 @@ class IndexedDbRelicStorage implements RelicStorageAdapter {
       reqRes<CapabilityPayloadRecord[]>(tx.objectStore(S_CAP).getAll()),
       reqRes<IDBValidKey[]>(tx.objectStore(S_ASSET).getAllKeys()),
     ]);
-    const parts: BlobPart[] = await buildNdjsonBackupParts(workspaces, references, [], payloads, Date.now(), folders);
+    const liveWorkspaces = workspaces.filter((w) => !w.isDemo);
+    const liveWsIds = new Set(liveWorkspaces.map((w) => w.id));
+    const liveFolders = folders.filter((f) => liveWsIds.has(f.workspaceId));
+    const parts: string[] = [
+      `${JSON.stringify({ type: 'header', schemaVersion: 2, exportedAt: Date.now(), manifestRequired: true } satisfies NdjsonBackupRecord)}\n`,
+    ];
+    for (const ws of liveWorkspaces) parts.push(`${JSON.stringify({ type: 'workspace', workspace: ws } satisfies NdjsonBackupRecord)}\n`);
+    for (const folder of liveFolders) parts.push(`${JSON.stringify({ type: 'folder', folder } satisfies NdjsonBackupRecord)}\n`);
+    for (const ref of references) parts.push(`${JSON.stringify({ type: 'reference', reference: ref } satisfies NdjsonBackupRecord)}\n`);
+    for (const record of payloads) parts.push(`${JSON.stringify({ type: 'capability-payload', record } satisfies NdjsonBackupRecord)}\n`);
     let assetCount = 0;
     for (const key of assetKeys) {
       const asset = await this.getAsset(String(key));
       if (asset) { parts.push(await assetLine(asset)); assetCount += 1; }
     }
+    const contentDigest = await computeBackupLinesDigest(parts);
+    parts.push(`${JSON.stringify({
+      type: 'manifest',
+      schemaVersion: 2,
+      workspaceCount: liveWorkspaces.length,
+      folderCount: liveFolders.length,
+      referenceCount: references.length,
+      capabilityPayloadCount: payloads.length,
+      assetCount,
+      contentDigest,
+    } satisfies NdjsonBackupRecord)}\n`);
     return { blob: new Blob(parts, { type: 'application/x-ndjson' }), referenceCount: references.length, assetCount };
   }
 
@@ -433,30 +482,8 @@ class IndexedDbRelicStorage implements RelicStorageAdapter {
       const s = await this.importLibrarySnapshot(payload);
       return { workspaceCount: s.workspaceCount, itemCount: s.itemCount, assetCount: payload.assets?.length ?? 0, format: 'json-v1' };
     }
-    const db = await this.getDb();
-    let workspaceCount = 0, itemCount = 0, assetCount = 0;
-    let wsBatch: Workspace[] = [], folderBatch: SpatialFolder[] = [], refBatch: ReferenceItem[] = [], capBatch: CapabilityPayloadRecord[] = [];
-    const flush = async () => {
-      if (!wsBatch.length && !folderBatch.length && !refBatch.length && !capBatch.length) return;
-      const tx = db.transaction([S_WS, S_FOLDER, S_REF, S_CAP], 'readwrite');
-      for (const ws of wsBatch) if (!ws.isDemo) tx.objectStore(S_WS).put(ws);
-      for (const f of folderBatch) tx.objectStore(S_FOLDER).put(f);
-      for (const r of refBatch) tx.objectStore(S_REF).put(indexedReference(r));
-      for (const c of capBatch) tx.objectStore(S_CAP).put(c);
-      await txDone(tx);
-      wsBatch = []; folderBatch = []; refBatch = []; capBatch = [];
-    };
-    for await (const line of iterateBlobLines(file)) {
-      const p = JSON.parse(line) as NdjsonBackupRecord;
-      if (p.type === 'header') { if (p.schemaVersion !== 2) throw new Error('Unsupported Relic backup schema version.'); }
-      else if (p.type === 'workspace') { if (!p.workspace.isDemo) { wsBatch.push(p.workspace); workspaceCount += 1; } }
-      else if (p.type === 'folder') { folderBatch.push(p.folder); if (folderBatch.length >= 200) await flush(); }
-      else if (p.type === 'reference') { refBatch.push(p.reference); itemCount += 1; if (refBatch.length >= 200) await flush(); }
-      else if (p.type === 'capability-payload') { capBatch.push(p.record); if (capBatch.length >= 100) await flush(); }
-      else if (p.type === 'asset') { await flush(); await this.saveAsset(decodeNdjsonAssetRecord(p)); assetCount += 1; }
-    }
-    await flush();
-    return { workspaceCount, itemCount, assetCount, format: 'ndjson-v2' };
+    const { restoreBrowserLibrary } = await import('./validateBackup');
+    return restoreBrowserLibrary(await this.getDb(), file);
   }
 
   async exportLibrarySnapshot(): Promise<LibraryExportPayload> {

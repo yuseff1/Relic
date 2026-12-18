@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CameraState, ReferenceItem, SpatialFolder, ToastNotice, Workspace } from '../types/relic';
 import { DEFAULT_CAMERA } from '../core/camera';
-import { computeTidyArrangement } from '../core/capture';
 import { cloneReferences, createHistoryStack, type HistoryStack } from '../core/history';
-import { parseSearchQuery } from '../core/search';
 import { WorkerSearchClient, type SearchClientResult } from '../core/searchClient';
 import { DEFAULT_WORKSPACE_ID, createCameraSaveDebouncer, relicStorage } from '../core/storage';
 import type { WorkspaceSelectionState } from '../core/workspaceStore';
@@ -13,8 +11,8 @@ import { IndexedDbRuntimeBridge } from '../runtime/indexedDbBridge';
 import { resolveFolderPath } from '../runtime/storagePort';
 import { HUMAN_UI_ACTOR, referenceItemToSpatialObject, rootFolderId, spatialObjectToReferenceItem, type SpatialObject } from '../runtime/types';
 import {
-  DEMO_WORKSPACE_ID, buildDuplicateItems, createFolderSession, createWorkspaceSession,
-  deleteFolderPortalsSession, enterFolderSession, loadPersistentWorkspaceState, makeDemoWorkspace, makeId, moveSession, nextZIndex,
+  DEMO_WORKSPACE_ID, buildDuplicateItems, createFolderSession, createWorkspaceSession, deleteFolderPortalsSession,
+  enterFolderSession, groupItemsIntoFolderSession, loadPersistentWorkspaceState, makeDemoWorkspace, makeId, moveSession, nextZIndex,
 } from './sessionOps';
 export { makeId };
 type ToastOpts = { tone?: 'neutral' | 'error'; actionLabel?: string; onAction?: () => void; persist?: boolean };
@@ -105,7 +103,6 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
     cameraRef.current = { ...st.camera }; engineRef.current?.setCamera(st.camera, false); onZoomChange(Math.round(st.camera.z * 100));
     relicStorage.setActiveWorkspaceId(workspaceId).catch(() => {});
   }, [cameraRef, demoWorkspace, engineRef, onClearSelectionRect, onZoomChange, syncHist, workspaces]);
-
   const enterFolder = useCallback(async (targetFolderId: string, focusObjectId?: string) => {
     await flushRef.current();
     const wsId = activeWorkspaceRef.current.id;
@@ -118,19 +115,22 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
     engineRef.current?.setCamera(cam, false); onZoomChange(Math.round(cam.z * 100));
     if (focusObjectId) { const hit = res.items.find((it) => it.id === focusObjectId); if (hit) requestAnimationFrame(() => engineRef.current?.fitItems([hit], 0, true)); }
   }, [cameraRef, engineRef, getRt, inspectedId, onClearSelectionRect, onZoomChange, selectedIds]);
-
   const navigateUp = useCallback(() => { if (folderPath.length > 1) void enterFolder(folderPath[folderPath.length - 2].id); }, [enterFolder, folderPath]);
-
   const createFolder = useCallback(async (rawName: string, description?: string, atWorld?: { x: number; y: number }) => {
-    const name = rawName.trim(); if (!name) return;
-    await flushRef.current();
-    const wsId = activeWorkspaceRef.current.id;
+    const name = rawName.trim(); if (!name) return; await flushRef.current(); const wsId = activeWorkspaceRef.current.id;
     const res = await createFolderSession({ rt: getRt(wsId), workspaceId: wsId, parentFolderId: activeFolderIdRef.current, existingItems: itemsRef.current, name, description, anchor: atWorld ?? engineRef.current?.getViewportCenterWorld() ?? { x: 0, y: 0 } });
     if (!res.ok) { showToastRef.current(res.error.message, { tone: 'error', persist: true }); return; }
     setFolders(res.folders); if (res.items) { itemsRef.current = res.items; setItems(res.items); }
-    if (res.portalObjectId) setSelectedIds([res.portalObjectId]);
-    showToast(`Created folder “${name}”`);
+    if (res.portalObjectId) setSelectedIds([res.portalObjectId]); showToast(`Created folder “${name}”`);
   }, [engineRef, getRt, showToast]);
+  const groupSelectionIntoFolder = useCallback(async (rawName: string) => {
+    const name = rawName.trim() || 'Collection'; await flushRef.current(); const wsId = activeWorkspaceRef.current.id;
+    const res = await groupItemsIntoFolderSession({ rt: getRt(wsId), workspaceId: wsId, parentFolderId: activeFolderIdRef.current, existingItems: itemsRef.current, targetIds: selectedIds, name });
+    if (!res.ok) { showToastRef.current(res.error.message, { tone: 'error' }); return; }
+    setFolders(res.folders); if (res.items) { itemsRef.current = res.items; setItems(res.items); }
+    setInspectedId(null); setSelectedIds(res.portalObjectId ? [res.portalObjectId] : []);
+    showToast(`Grouped ${res.movedCount} into “${name}”`, { actionLabel: 'Open', onAction: () => void enterFolder(res.folderId) });
+  }, [enterFolder, getRt, selectedIds, showToast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -163,21 +163,18 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
     if (opts?.confirmToast) showToast(opts.confirmToast, { actionLabel: opts.allowUndoToast ? 'Undo' : undefined, onAction: opts.allowUndoToast ? () => void undoRef.current() : undefined, persist: Boolean(opts.allowUndoToast) });
     return true;
   }, [getRt, showToast, syncHist]);
-
   const flushPendingEdits = useCallback(async () => {
     if (pendingTimerRef.current) { clearTimeout(pendingTimerRef.current); pendingTimerRef.current = null; }
     if (!pendingDirtyRef.current) return;
     pendingDirtyRef.current = false; await commitMutation('Edit details', itemsRef.current);
   }, [commitMutation]);
   flushRef.current = flushPendingEdits;
-
   const stageMetadataEdit = useCallback((id: string, patch: Partial<ReferenceItem>) => {
     const next = itemsRef.current.map((it) => (it.id === id ? { ...it, ...patch, updatedAt: Date.now() } : it));
     itemsRef.current = next; setItems(next); pendingDirtyRef.current = true;
     if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
     pendingTimerRef.current = setTimeout(() => { pendingTimerRef.current = null; void flushRef.current(); }, 380);
   }, []);
-
   const stepHistory = useCallback(async (dir: 'undo' | 'redo') => {
     await flushRef.current();
     const wsId = activeWorkspaceRef.current.id, fid = activeFolderIdRef.current || rootFolderId(wsId);
@@ -188,8 +185,7 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
     if (wsId === DEMO_WORKSPACE_ID && fid === rootFolderId(wsId)) demoItemsRef.current = cloneReferences(nextRefs);
     syncHist(wsId); if (res.data.label) showToast(`${dir === 'undo' ? 'Undid' : 'Redid'} ${res.data.label.toLowerCase()}`);
   }, [getRt, showToast, syncHist]);
-  const handleUndo = useCallback(() => stepHistory('undo'), [stepHistory]);
-  const handleRedo = useCallback(() => stepHistory('redo'), [stepHistory]);
+  const handleUndo = useCallback(() => stepHistory('undo'), [stepHistory]), handleRedo = useCallback(() => stepHistory('redo'), [stepHistory]);
   undoRef.current = handleUndo;
 
   const focusReference = useCallback((id: string) => { const t = itemsRef.current.find((it) => it.id === id); if (t) { setSelectedIds([t.id]); engineRef.current?.fitItems([t], inspectedId ? 420 : 0, true); } }, [engineRef, inspectedId]);
@@ -209,13 +205,15 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
   }, [commitMutation, inspectedId, selectedIds]);
   const handleTidyArrange = useCallback(() => {
     const targets = selectedIds.length >= 2 ? itemsRef.current.filter((it) => selectedIds.includes(it.id)) : itemsRef.current; if (targets.length < 2) return;
-    const layout = computeTidyArrangement(targets, 32), now = Date.now(), next = itemsRef.current.map((it) => { const p = layout.get(it.id); return p ? { ...it, x: p.x, y: p.y, updatedAt: now } : it; });
-    void commitMutation('Tidy layout', next, { confirmToast: 'Layout tidied', allowUndoToast: true });
-    requestAnimationFrame(() => engineRef.current?.fitItems(next.filter((it) => layout.has(it.id)), inspectedId ? 420 : 0, true));
+    void import('../core/capture').then(({ computeTidyArrangement }) => {
+      const layout = computeTidyArrangement(targets, 32), now = Date.now(), next = itemsRef.current.map((it) => { const p = layout.get(it.id); return p ? { ...it, x: p.x, y: p.y, updatedAt: now } : it; });
+      void commitMutation('Tidy layout', next, { confirmToast: 'Layout tidied', allowUndoToast: true });
+      requestAnimationFrame(() => engineRef.current?.fitItems(next.filter((it) => layout.has(it.id)), inspectedId ? 420 : 0, true));
+    });
   }, [commitMutation, engineRef, inspectedId, selectedIds]);
   const handlePromptSubmit = useCallback((raw: string, inputRef: React.RefObject<HTMLInputElement | null>) => {
-    const q = parseSearchQuery(raw);
-    if (q.command === 'fit' || q.command === 'arrange' || q.command === 'clear') { setSearchQuery(''); if (q.command === 'fit') engineRef.current?.fitItems(itemsRef.current, inspectedId ? 420 : 0, true); else if (q.command === 'arrange') handleTidyArrange(); inputRef.current?.blur(); return; }
+    const lc = raw.trim().toLowerCase(), cmd = lc === '/fit' || lc === '/all' ? 'fit' : lc === '/arrange' || lc === '/tidy' ? 'arrange' : lc === '/clear' || lc === '/reset' ? 'clear' : null;
+    if (cmd) { setSearchQuery(''); if (cmd === 'fit') engineRef.current?.fitItems(itemsRef.current, inspectedId ? 420 : 0, true); else if (cmd === 'arrange') handleTidyArrange(); inputRef.current?.blur(); return; }
     void searchClientRef.current?.query(raw).then(async (res) => {
       if (res.isActive && res.rankedIds.length) {
         const byId = new Map(itemsRef.current.map((it) => [it.id, it])), ranked = res.rankedIds.map((id) => byId.get(id)).filter((it): it is ReferenceItem => Boolean(it));
@@ -244,6 +242,6 @@ export function useLibrarySession(engineRef: React.MutableRefObject<CanvasEngine
   }, [loadWorkspace, showToast]);
   const selectedItems = useMemo(() => items.filter((it) => selectedIds.includes(it.id)), [items, selectedIds]);
   const inspectedItem = useMemo(() => (inspectedId ? items.find((it) => it.id === inspectedId) || null : null), [items, inspectedId]);
-  return { ready, runtime: runtimeRef.current!, workspaces, activeWorkspace, demoWorkspace, folders, activeFolderId, activeFolderIdRef, folderPath, items, itemsRef, activeWorkspaceRef, sessionAssetsRef, selectedIds, inspectedId, selectedItems, inspectedItem, history, toast, searchQuery, searchState, setSearchQuery, setSelectedIds, setInspectedId, showToast, dismissToast, resolveAssetBlob, loadWorkspace, enterFolder, navigateUp, createFolder, commitMutation, stageMetadataEdit, flushPendingEdits, handleUndo, handleRedo, handleMoveCommit, handleDeleteIds, handleDuplicateSelected, handleTidyArrange, handleCreateWorkspace, handleExportLibrary, handleImportLibrary, handlePromptSubmit, focusReference, persistCameraDebounced, nextZIndex };
+  return { ready, runtime: (activeWorkspaceId === DEMO_WORKSPACE_ID && demoRuntimeRef.current) || runtimeRef.current!, workspaces, activeWorkspace, demoWorkspace, folders, activeFolderId, activeFolderIdRef, folderPath, items, itemsRef, setItems, syncHist, activeWorkspaceRef, sessionAssetsRef, selectedIds, inspectedId, selectedItems, inspectedItem, history, toast, searchQuery, searchState, setSearchQuery, setSelectedIds, setInspectedId, showToast, dismissToast, resolveAssetBlob, loadWorkspace, enterFolder, navigateUp, createFolder, groupSelectionIntoFolder, commitMutation, stageMetadataEdit, flushPendingEdits, handleUndo, handleRedo, handleMoveCommit, handleDeleteIds, handleDuplicateSelected, handleTidyArrange, handleCreateWorkspace, handleExportLibrary, handleImportLibrary, handlePromptSubmit, focusReference, persistCameraDebounced, nextZIndex };
 }
 export type LibrarySession = ReturnType<typeof useLibrarySession>;

@@ -333,6 +333,15 @@ export class RelicRuntime {
       const existing = await this.storage.getObject(cmd.objectIds[0]);
       return existing?.folderId;
     }
+    if (cmd.type === 'relationship.create') {
+      const [src, dst] = await Promise.all([
+        this.storage.getObject(cmd.relationship.sourceId),
+        this.storage.getObject(cmd.relationship.targetId),
+      ]);
+      if (src?.folderId && dst?.folderId && src.folderId === dst.folderId) {
+        return src.folderId;
+      }
+    }
     return undefined;
   }
 

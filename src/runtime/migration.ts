@@ -47,12 +47,19 @@ export function validateLegacyBackup(input: LibraryExportPayload | string): Migr
     const lines = input.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (!lines.length) return { valid: false, sourceVersion: 2, errors: ['Backup stream is empty.'], workspaces, folders, objects: [], assets, capabilityPayloads };
     let sawHeader = false;
+    let manifestRequired = false;
+    let manifest: Extract<NdjsonBackupRecord, { type: 'manifest' }> | null = null;
     lines.forEach((line, i) => {
+      if (manifest) { errors.push(`Unexpected trailing record after manifest on line ${i + 1}.`); return; }
       let parsed: NdjsonBackupRecord;
       try { parsed = JSON.parse(line) as NdjsonBackupRecord; } catch { errors.push(`Corrupt JSON on line ${i + 1}.`); return; }
       if (parsed.type === 'header') {
         sawHeader = true;
+        manifestRequired = Boolean(parsed.manifestRequired);
         if (parsed.schemaVersion !== 2) errors.push(`Unsupported NDJSON schemaVersion ${String(parsed.schemaVersion)}.`);
+      } else if (parsed.type === 'manifest') {
+        if (parsed.schemaVersion !== 2) errors.push(`Unsupported manifest schemaVersion on line ${i + 1}.`);
+        else manifest = parsed;
       } else if (parsed.type === 'workspace') {
         if (!parsed.workspace?.id) errors.push(`Workspace missing id on line ${i + 1}.`);
         else if (!parsed.workspace.isDemo) workspaces.push(parsed.workspace);
@@ -71,6 +78,19 @@ export function validateLegacyBackup(input: LibraryExportPayload | string): Migr
       }
     });
     if (!sawHeader) errors.push('NDJSON backup is missing schema v2 header record.');
+    if (manifestRequired && !manifest) errors.push('NDJSON backup is truncated: missing required trailing manifest record.');
+    if (manifest) {
+      const m = manifest as Extract<NdjsonBackupRecord, { type: 'manifest' }>;
+      if (
+        m.workspaceCount !== workspaces.length
+        || m.folderCount !== folders.length
+        || m.referenceCount !== rawRefs.length
+        || m.capabilityPayloadCount !== capabilityPayloads.length
+        || m.assetCount !== assets.length
+      ) {
+        errors.push('NDJSON backup manifest counts do not match parsed records.');
+      }
+    }
   } else {
     sourceVersion = 1;
     if (!input || input.schemaVersion !== 1 || !Array.isArray(input.workspaces) || !Array.isArray(input.references)) {

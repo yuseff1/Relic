@@ -14,8 +14,15 @@ const PLATFORM_MAP: Record<string, string> = {
   'are.na': 'Are.na', 'github.com': 'GitHub', 'vimeo.com': 'Vimeo', 'youtube.com': 'YouTube', 'youtu.be': 'YouTube',
   'behance.net': 'Behance', 'dribbble.com': 'Dribbble', 'cosmos.so': 'Cosmos', 'savee.it': 'Savee', 'x.com': 'X', 'twitter.com': 'X',
   'instagram.com': 'Instagram', 'medium.com': 'Medium', 'substack.com': 'Substack', 'fonts.google.com': 'Google Fonts',
-  'fontsinuse.com': 'Fonts In Use', 'unsplash.com': 'Unsplash', 'pinimg.com': 'Pinterest', 'pinterest.com': 'Pinterest', 'imgur.com': 'Imgur',
+  'fontsinuse.com': 'Fonts In Use', 'unsplash.com': 'Unsplash', 'pinimg.com': 'Pinterest', 'pinterest.com': 'Pinterest', 'pin.it': 'Pinterest', 'imgur.com': 'Imgur',
 };
+
+const PINTEREST_HOST_RE = /(?:^|\.)pinterest(?:\.[a-z]{2,3}){1,2}$/i;
+
+function isPinterestPinLink(domain: string, pathname: string): boolean {
+  if (domain === 'pin.it') return pathname.replace(/^\/+|\/+$/g, '').length > 0;
+  return PINTEREST_HOST_RE.test(domain) && /^\/pin\/[^/]+/i.test(pathname);
+}
 
 const GENERIC_PATH_LABELS = new Map<string, string>([
   ['pin', 'pin'], ['pins', 'pin'], ['p', 'post'], ['post', 'post'], ['posts', 'post'], ['status', 'post'],
@@ -55,11 +62,15 @@ export function validateCaptureUrl(rawInput: string): ValidatedUrl | InvalidUrl 
 
   const domain = url.hostname.replace(/^www\./i, '').toLowerCase();
   const segments = url.pathname.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } }).filter(Boolean);
-  const platform = PLATFORM_MAP[domain] || Object.entries(PLATFORM_MAP).find(([h]) => domain.endsWith(`.${h}`))?.[1] || domain;
-  const pathTitle = deriveReadablePathTitle(segments, domain, platform);
+  const platform =
+    PLATFORM_MAP[domain] ||
+    Object.entries(PLATFORM_MAP).find(([h]) => domain.endsWith(`.${h}`))?.[1] ||
+    (PINTEREST_HOST_RE.test(domain) ? 'Pinterest' : domain);
+  const isPinLink = isPinterestPinLink(domain, url.pathname);
+  const pathTitle = isPinLink ? 'Pinterest pin' : deriveReadablePathTitle(segments, domain, platform);
 
   let inferredKind: ReferenceKind = 'website';
-  if (IMAGE_EXT_RE.test(url.pathname) || IMAGE_QUERY_RE.test(url.search) || IMAGE_CDN_HOSTS.has(domain)) inferredKind = 'image';
+  if (IMAGE_EXT_RE.test(url.pathname) || IMAGE_QUERY_RE.test(url.search) || IMAGE_CDN_HOSTS.has(domain) || isPinLink) inferredKind = 'image';
   else if (VIDEO_EXT_RE.test(url.pathname) || domain === 'vimeo.com' || domain === 'youtu.be' || (domain === 'youtube.com' && url.pathname.includes('watch'))) inferredKind = 'video';
   else if (domain === 'fontsinuse.com' || domain === 'fonts.google.com') inferredKind = 'typography';
   else if (ARTICLE_PATH_RE.test(url.pathname) || domain.endsWith('substack.com') || domain === 'medium.com') inferredKind = 'article';

@@ -6,7 +6,7 @@ import type { IncomingMessage } from 'node:http';
 
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024; // 12 MB
 export const MAX_HTML_BYTES = 512 * 1024; // 512 KB
-export const MAX_REDIRECTS = 4;
+export const MAX_REDIRECTS = 6;
 const FETCH_TIMEOUT_MS = 10_000;
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -45,6 +45,9 @@ export interface SafeWebpagePreviewResult {
   finalUrl: string;
   title?: string;
   description?: string;
+  siteName?: string;
+  author?: string;
+  themeColor?: string;
   imageUrl: string;
   mimeType: string;
   bytes: Uint8Array;
@@ -56,6 +59,9 @@ export interface SafeWebpageMetaResult {
   finalUrl: string;
   title?: string;
   description?: string;
+  siteName?: string;
+  author?: string;
+  themeColor?: string;
 }
 
 export interface SafeFetchError {
@@ -393,8 +399,15 @@ export function detectSafeImageMime(bytes: Uint8Array, declaredMime: string): st
 export function extractHtmlImageMeta(
   html: string,
   baseUrl: string,
-): { title?: string; description?: string; imageUrl?: string } {
-  const headSlice = html.slice(0, 120_000);
+): {
+  title?: string;
+  description?: string;
+  siteName?: string;
+  author?: string;
+  themeColor?: string;
+  imageUrl?: string;
+} {
+  const headSlice = html.slice(0, 260_000);
 
   const metaTags = headSlice.match(/<meta\b[^>]*>/gi) || [];
   let ogTitle: string | undefined;
@@ -402,6 +415,9 @@ export function extractHtmlImageMeta(
   let ogImage: string | undefined;
   let twitterImage: string | undefined;
   let metaDesc: string | undefined;
+  let siteName: string | undefined;
+  let author: string | undefined;
+  let themeColor: string | undefined;
 
   for (const tag of metaTags) {
     const key = (readHtmlAttr(tag, 'property') || readHtmlAttr(tag, 'name') || '').toLowerCase();
@@ -418,6 +434,40 @@ export function extractHtmlImageMeta(
       ogImage = decodeHtmlEntities(content).trim();
     } else if ((key === 'twitter:image' || key === 'twitter:image:src') && !twitterImage) {
       twitterImage = decodeHtmlEntities(content).trim();
+    } else if ((key === 'og:site_name' || key === 'application-name') && !siteName) {
+      siteName = decodeHtmlEntities(content).trim();
+    } else if ((key === 'author' || key === 'article:author') && !author) {
+      author = decodeHtmlEntities(content).trim();
+    } else if (key === 'theme-color' && !themeColor) {
+      const candidate = content.trim();
+      if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(candidate)) {
+        themeColor = candidate.toUpperCase();
+      }
+    }
+  }
+
+  let linkImage: string | undefined;
+  if (!ogImage && !twitterImage) {
+    const linkTags = headSlice.match(/<link\b[^>]*>/gi) || [];
+    for (const tag of linkTags) {
+      const rel = (readHtmlAttr(tag, 'rel') || '').toLowerCase();
+      const asAttr = (readHtmlAttr(tag, 'as') || '').toLowerCase();
+      const href = readHtmlAttr(tag, 'href');
+      if (!href) continue;
+      if (rel === 'image_src' || (rel === 'preload' && asAttr === 'image')) {
+        linkImage = decodeHtmlEntities(href).trim();
+        break;
+      }
+    }
+  }
+
+  let pinimgFallback: string | undefined;
+  if (!ogImage && !twitterImage && !linkImage && /pinterest\./i.test(baseUrl)) {
+    const pinMatch = headSlice.match(
+      /https:\/\/i\.pinimg\.com\/(?:originals|736x|564x)\/[a-z0-9/_-]+\.(?:jpe?g|png|webp|gif)/i,
+    );
+    if (pinMatch?.[0]) {
+      pinimgFallback = pinMatch[0];
     }
   }
 
@@ -429,7 +479,7 @@ export function extractHtmlImageMeta(
     }
   }
 
-  const rawImage = ogImage || twitterImage;
+  const rawImage = ogImage || twitterImage || linkImage || pinimgFallback;
   let resolvedImageUrl: string | undefined;
   if (rawImage) {
     try {
@@ -445,6 +495,9 @@ export function extractHtmlImageMeta(
   return {
     title: title ? title.slice(0, 140) : undefined,
     description: (ogDesc || metaDesc)?.slice(0, 260),
+    siteName: siteName ? siteName.slice(0, 80) : undefined,
+    author: author ? author.slice(0, 80) : undefined,
+    themeColor,
     imageUrl: resolvedImageUrl,
   };
 }
@@ -511,6 +564,67 @@ async function readNodeStreamWithLimit(
 
     stream.on('error', () => finish(null));
     stream.on('aborted', () => finish(null));
+  });
+}
+
+/**
+ * Reads up to `maxBytes` from an HTML stream and returns the prefix collected so far
+ * instead of discarding `<head>` metadata when a modern SPA page exceeds `maxBytes`.
+ */
+async function readNodeStreamPrefix(
+  stream: IncomingMessage,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  return new Promise((resolve) => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let settled = false;
+
+    const finalize = () => {
+      if (settled) return;
+      settled = true;
+      if (total === 0) {
+        resolve(null);
+        return;
+      }
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const part of chunks) {
+        out.set(part, offset);
+        offset += part.byteLength;
+      }
+      resolve(out);
+    };
+
+    stream.on('data', (chunk: Buffer | Uint8Array | string) => {
+      if (settled) return;
+      const bytes =
+        typeof chunk === 'string'
+          ? new TextEncoder().encode(chunk)
+          : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      const remaining = maxBytes - total;
+      if (bytes.byteLength >= remaining) {
+        if (remaining > 0) {
+          chunks.push(bytes.subarray(0, remaining));
+          total += remaining;
+        }
+        stream.destroy();
+        finalize();
+        return;
+      }
+      chunks.push(bytes);
+      total += bytes.byteLength;
+    });
+
+    stream.on('end', finalize);
+    stream.on('close', finalize);
+    stream.on('error', () => {
+      if (total > 0) finalize();
+      else if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    });
   });
 }
 
@@ -726,7 +840,7 @@ export async function fetchSafeRemoteMedia(
   }
 
   if (baseType === 'text/html' || baseType === 'application/xhtml+xml') {
-    const htmlBytes = await readNodeStreamWithLimit(fetched.response.stream, MAX_HTML_BYTES);
+    const htmlBytes = await readNodeStreamPrefix(fetched.response.stream, MAX_HTML_BYTES);
     if (!htmlBytes) {
       return { ok: true, resolution: 'webpage-meta', finalUrl: fetched.finalUrl };
     }
@@ -743,6 +857,9 @@ export async function fetchSafeRemoteMedia(
           finalUrl: fetched.finalUrl,
           title: meta.title,
           description: meta.description,
+          siteName: meta.siteName,
+          author: meta.author,
+          themeColor: meta.themeColor,
           imageUrl: preview.finalUrl,
           mimeType: preview.mimeType,
           bytes: preview.bytes,
@@ -756,6 +873,9 @@ export async function fetchSafeRemoteMedia(
       finalUrl: fetched.finalUrl,
       title: meta.title,
       description: meta.description,
+      siteName: meta.siteName,
+      author: meta.author,
+      themeColor: meta.themeColor,
     };
   }
 

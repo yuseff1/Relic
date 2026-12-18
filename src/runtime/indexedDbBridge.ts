@@ -175,7 +175,15 @@ export class IndexedDbRuntimeBridge implements RuntimeStoragePort {
       }
       this.relationships.set(rel.id, { ...rel });
     }
-    if (patch.idempotency) this.idempotency.set(`${patch.workspaceId}:${patch.idempotency.key}`, patch.idempotency.resultJson);
+    if (patch.idempotency) {
+      const k = `${patch.workspaceId}:${patch.idempotency.key}`;
+      this.idempotency.delete(k);
+      this.idempotency.set(k, patch.idempotency.resultJson);
+      if (this.idempotency.size > 2000) {
+        const oldest = this.idempotency.keys().next().value;
+        if (oldest !== undefined) this.idempotency.delete(oldest);
+      }
+    }
     if (patch.auditEntry) await this.appendAuditEntry(patch.auditEntry);
     return res;
   }

@@ -296,7 +296,15 @@ export class MemoryRuntimeStorage implements RuntimeStoragePort {
       : { id: patch.workspaceId, name: 'Library', camera: { ...DEFAULT_CAMERA }, revision: nextRev, createdAt: now, updatedAt: now };
     this.workspaces.set(patch.workspaceId, nextWs);
     this.ensureRootFolder(nextWs);
-    if (patch.idempotency) this.idempotency.set(`${patch.workspaceId}:${patch.idempotency.key}`, patch.idempotency.resultJson);
+    if (patch.idempotency) {
+      const k = `${patch.workspaceId}:${patch.idempotency.key}`;
+      this.idempotency.delete(k);
+      this.idempotency.set(k, patch.idempotency.resultJson);
+      if (this.idempotency.size > 2000) {
+        const oldest = this.idempotency.keys().next().value;
+        if (oldest !== undefined) this.idempotency.delete(oldest);
+      }
+    }
     if (patch.auditEntry) this.audits.push({ ...patch.auditEntry, details: { ...patch.auditEntry.details } });
     return { revision: nextRev, writtenCount };
   }

@@ -219,11 +219,11 @@ export type GlassLayerProps = {
   optics?: GlassOptics
 }
 
-/** Size of the hover/press response. Matches the kit's Button. */
-const PRESS_SCALE = 1.08
-const HOVER_SCALE = 1.04
-const HOVER_GROW = 0.08
-const MAX_GROW_PX = 6
+/** Size of the hover/press response: poised Apple/ChatGPT tactile swell without Jell-O wobble. */
+const PRESS_SCALE = 1.045
+const HOVER_SCALE = 1.018
+const HOVER_GROW = 0.032
+const MAX_GROW_PX = 2.5
 /** Gap between the separated droplet and the body, as a share of the height. */
 const DROPLET_GAP = 0.25
 const lightOf = new WeakMap<Element, () => void>()
@@ -695,6 +695,16 @@ export function GlassLayer({
       else host.style.removeProperty('--glass-bend')
     }
     const maxScale = () => 1 + (2 * MAX_GROW_PX) / Math.max(w, 1)
+    const isMovingOverlay = !!host.closest('[data-testid="selection-bar"]')
+    const inOverlayContainer = !!host.closest('[role="dialog"], [role="region"]')
+    let cachedHostRect: DOMRect | null = null
+    let cachedBox: { left: number; top: number; right: number; bottom: number } | null = null
+    const readHostRect = (force = false) => {
+      if (force || !cachedHostRect || isMovingOverlay || !!view.pulled || Math.abs(scale.x - 1) > 0.001) {
+        cachedHostRect = host.getBoundingClientRect()
+      }
+      return cachedHostRect
+    }
     const view: GlassView = {
       canvas,
       ctx,
@@ -924,7 +934,7 @@ export function GlassLayer({
           canvas.style.transformOrigin = unstretchedAt = origin
           canvas.style.scale = unstretched = undo
         }
-        const rect = host.getBoundingClientRect()
+        const rect = readHostRect(refresh)
         const pc = clamp(press.x)
         const unit = sh / DESIGN_HEIGHT
         const bevel = lerp(DESIGN_HEIGHT * 0.42, 62, pc)
@@ -1009,12 +1019,12 @@ export function GlassLayer({
           edgeClear: 0.2,
           cursorLight: o?.cursorLight ?? true,
           pointerLight: o?.pointerLight ?? true,
-          // What the rim of clear glass mirrors: the page around it. Tinted glass mirrors nothing.
-          reflection: !clear ? undefined : {
+          // What the rim of clear glass mirrors: skip completely when mirror===0 (avoids GPU readback stalls).
+          reflection: !clear || o?.mirror === 0 ? undefined : {
             height: sh,
             live,
             paint: (around, reach) => {
-              const r = host.getBoundingClientRect()
+              const r = readHostRect(false)
               const box = { left: r.left + (r.width - w) / 2 - padX, top: r.top + (r.height - h) / 2 - padTop, width: w + 2 * padX + spare, height: h + padTop + padBottom }
               const liveBackdropCanvas = liveBackdropState.canvas
               const liveBackdropRect = liveBackdropState.rect
@@ -1025,7 +1035,7 @@ export function GlassLayer({
                 liveBackdropCanvas.height > 0 &&
                 liveBackdropRect.width > 0 &&
                 liveBackdropRect.height > 0 &&
-                !host.closest('[role="dialog"], [role="region"]')
+                !inOverlayContainer
               ) {
                 const cr = liveBackdropRect
                 const sxScale = liveBackdropCanvas.width / cr.width
@@ -1058,19 +1068,16 @@ export function GlassLayer({
           refraction: clear
             ? {
                 paint: (back) => {
-                  back.translate(padX, padTop)
                   const fill = rgbCss(surface)
                   const recoloured = fill !== page.fill
                   page.fill = fill
-                  back.fillStyle = fill
-                  back.fillRect(-padX, -padTop, w + 2 * padX + spare, h + padTop + padBottom)
-                  const r = host.getBoundingClientRect()
+                  const r = readHostRect(false)
                   const lx = r.left + (r.width - w) / 2
                   const ly = r.top + (r.height - h) / 2
                   const target = back.canvas
                   const liveBackdropCanvas = liveBackdropState.canvas
                   const liveBackdropRect = liveBackdropState.rect
-                  // Fast path: blit directly from the registered live infinite canvas in <0.05ms (no DOM walk).
+                  // Fast path: blit directly from the registered live infinite canvas in <0.05ms (zero reflow, zero DOM walk).
                   if (
                     !backdrop &&
                     liveBackdropCanvas &&
@@ -1078,16 +1085,35 @@ export function GlassLayer({
                     liveBackdropCanvas.height > 0 &&
                     liveBackdropRect.width > 0 &&
                     liveBackdropRect.height > 0 &&
-                    !host.closest('[role="dialog"], [role="region"]')
+                    !inOverlayContainer
                   ) {
+                    const readKey = `${target.width}:${target.height}:${Math.round(lx * 2)}:${Math.round(ly * 2)}:${liveBackdropState.version}`
+                    if (readKey === page.read && !recoloured) return false
+                    page.read = readKey
+                    page.at = performance.now()
+                    back.translate(padX, padTop)
                     const cr = liveBackdropRect
                     const sxScale = liveBackdropCanvas.width / cr.width
                     const syScale = liveBackdropCanvas.height / cr.height
-                    const vx0 = Math.max(cr.left, lx - padX)
-                    const vy0 = Math.max(cr.top, ly - padTop)
-                    const vx1 = Math.min(cr.left + cr.width, lx + w + padX + spare)
-                    const vy1 = Math.min(cr.top + cr.height, ly + h + padTop + padBottom)
+                    const bx0 = lx - padX
+                    const by0 = ly - padTop
+                    const bwCss = w + 2 * padX + spare
+                    const bhCss = h + padTop + padBottom
+                    const vx0 = Math.max(cr.left, bx0)
+                    const vy0 = Math.max(cr.top, by0)
+                    const vx1 = Math.min(cr.left + cr.width, bx0 + bwCss)
+                    const vy1 = Math.min(cr.top + cr.height, by0 + bhCss)
+                    const coversAll =
+                      vx0 <= bx0 + 0.5 &&
+                      vy0 <= by0 + 0.5 &&
+                      vx1 >= bx0 + bwCss - 0.5 &&
+                      vy1 >= by0 + bhCss - 0.5
+                    if (!coversAll) {
+                      back.fillStyle = fill
+                      back.fillRect(-padX, -padTop, bwCss, bhCss)
+                    }
                     if (vx1 > vx0 && vy1 > vy0) {
+                      if (coversAll) back.globalCompositeOperation = 'copy'
                       back.drawImage(
                         liveBackdropCanvas,
                         (vx0 - cr.left) * sxScale,
@@ -1099,13 +1125,13 @@ export function GlassLayer({
                         vx1 - vx0,
                         vy1 - vy0,
                       )
+                      if (coversAll) back.globalCompositeOperation = 'source-over'
                     }
-                    const readKey = `${target.width}:${target.height}:${Math.round(lx * 2)}:${Math.round(ly * 2)}:${liveBackdropState.version}`
-                    const changed = readKey !== page.read || recoloured
-                    page.read = readKey
-                    page.at = performance.now()
-                    return changed
+                    return true
                   }
+                  back.translate(padX, padTop)
+                  back.fillStyle = fill
+                  back.fillRect(-padX, -padTop, w + 2 * padX + spare, h + padTop + padBottom)
                   const root = (backdrop ? host.closest(backdrop) : null) ?? document.body
                   const key = `${target.width}:${target.height}:${Math.round(lx * 2)}:${Math.round(ly * 2)}:${Math.round(scrollX)}:${Math.round(scrollY)}`
                   const now = performance.now()
@@ -1282,6 +1308,8 @@ export function GlassLayer({
 
     const isDisabled = () => host.matches(":disabled, [aria-disabled='true']")
     const dirty = () => {
+      cachedHostRect = null
+      cachedBox = null
       view.dirty = true
       engine.wake()
     }
@@ -1377,21 +1405,19 @@ export function GlassLayer({
     }
     if (clear) addEventListener('scroll', onScroll, { passive: true, capture: true })
     let hadCanvasOverlap = true
-    let cachedBox: { left: number; top: number; right: number; bottom: number } | null = null
     const updateCachedBox = () => {
-      const b = host.getBoundingClientRect()
+      const b = readHostRect(true)
       cachedBox = { left: b.left - 16, top: b.top - 16, right: b.right + 16, bottom: b.bottom + 16 }
     }
     const onResizeCache = () => {
+      cachedHostRect = null
       cachedBox = null
     }
     if (clear && !backdrop) {
-      ro.observe(host)
       addEventListener('resize', onResizeCache, { passive: true })
     }
-    const isMovingOverlay = !!host.closest('[data-testid="selection-bar"]')
     const onLiveCanvasPaint = (occupiedRects?: readonly BackdropRect[]) => {
-      if (!view.visible || backdrop || host.closest('[role="dialog"], [role="region"]')) return
+      if (!view.visible || backdrop || inOverlayContainer) return
       if (occupiedRects) {
         if (!cachedBox || isMovingOverlay) updateCachedBox()
         const box = cachedBox!
@@ -1409,7 +1435,7 @@ export function GlassLayer({
         hadCanvasOverlap = true
       }
       view.repaint = true
-      engine.wake()
+      if (!liveBackdropState.flush) engine.wake()
     }
     if (clear && !backdrop) liveBackdropState.listeners.add(onLiveCanvasPaint)
     engine.add(view)

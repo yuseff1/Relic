@@ -264,6 +264,13 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
+    "reverse-engineer-anything": {
+      "commit": "206aee66820f461a37c478b97c8e2ad747bd923f",
+      "installMode": "copy",
+      "skillPath": ".agents/skills/reverse-engineer-anything/SKILL.md",
+      "source": "morluto/rea",
+      "sourceType": "github"
+    },
     "review-animations": {
       "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
       "computedHash": "a628de532893f251b83885136bff0655b3bf649952f0efb9aa2c95dd8bf26f15",

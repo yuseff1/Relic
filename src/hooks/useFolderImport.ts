@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { openRelicDb } from '../core/storage';
-import { importDirectory, readDirectory, type DirectoryEntry } from '../core/importDirectory';
+import type { DirectoryEntry } from '../core/importDirectory';
 import type { LibrarySession } from './useLibrarySession';
 
 export function useFolderImport(session: LibrarySession, camera: React.RefObject<{ x: number; y: number }>, close: (open: boolean) => void) {
@@ -26,6 +26,7 @@ export function useFolderImport(session: LibrarySession, camera: React.RefObject
     try {
       await session.flushPendingEdits();
       db = await openRelicDb();
+      const { importDirectory, readDirectory } = await import('../core/importDirectory');
       const source = 'kind' in entries ? readDirectory(entries, signal) : entries;
       const result = await importDirectory(db, source, {
         workspaceId, parentId, signal, anchor: camera.current ?? session.activeWorkspace.camera,

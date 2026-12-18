@@ -16,6 +16,8 @@
 // COPY THIS FILE VERBATIM. Do not rewrite or "simplify" the shader: the look comes
 // from the exact constants below. MIT — https://github.com/bilalgursen/liquid-glass
 
+import { liveBackdropState, registerGlassBackdropFlush } from './backdrop-bridge'
+
 export type Rgb = [number, number, number]
 export type Rgba = [number, number, number, number]
 
@@ -517,9 +519,9 @@ export const LIGHT = {
 
 /** Every spring the kit uses. Hover width/height bounce out of phase: the glass wobbles like a drop. */
 export const SPRINGS = {
-  press: { omega: 16, zeta: 0.6 },
-  hoverX: { omega: 17, zeta: 0.42 },
-  hoverY: { omega: 12, zeta: 0.34 },
+  press: { omega: 28, zeta: 0.78 },
+  hoverX: { omega: 24, zeta: 0.78 },
+  hoverY: { omega: 22, zeta: 0.74 },
   /** A droplet separating from the body: slow, one small overshoot. */
   dropletOut: { omega: 5, zeta: 0.72 },
   /** The droplet melting back in (pointer leaves or presses). */
@@ -1427,7 +1429,10 @@ void main() {
     float fd = field(local);
     vec2 way = normalize(vec2(field(local + vec2(e, 0.0)) - fd, field(local + vec2(0.0, e)) - fd) + 1e-6);
     float x = clamp(-dist / uBezel.x, 0.0, 1.0);
-    float pull = uBezel.y * (1.0 - sqrt((2.0 - x) * x));
+    float bezelCurve = 1.0 - sqrt((2.0 - x) * x);
+    float pull = uBezel.y * bezelCurve;
+    float dprShift = log2(max(uCssPx / max(uDevicePx, 1e-4), 1.0));
+    float bezelLod = max(mix(uBlurCenter, uBlurEdge, bezelCurve) + dprShift, 0.0);
     vec2 middle = uCenter + vec2(uBodyX, 0.0);
     vec2 base = middle + (local - vec2(uBodyX, 0.0)) / uBezel.z - way * pull;
     vec2 spread = way * pull * uBezel.w;
@@ -1451,8 +1456,9 @@ void main() {
       glass = frost;
     } else if (split) {
       // Seven readings along the bend: red weighted to the far end, blue to the near, green
-      // between, each as soft as the readings are apart, so the colours run into each other.
-      float wide = max(log2(max(length(spread) * uUnit / 3.0, 1.0)), 0.0);
+      // between, each as soft as the readings are apart (or the optical bezel mipmap), so the
+      // colours blend with crystal-smooth optical diffusion at 0 extra texture taps.
+      float wide = max(log2(max(length(spread) * uUnit / 3.0, 1.0)), bezelLod);
       vec3 a = backdrop(toUv(base + spread), wide);
       vec3 b = backdrop(toUv(base + spread * 0.6667), wide);
       vec3 c = backdrop(toUv(base + spread * 0.3333), wide);
@@ -1465,7 +1471,7 @@ void main() {
         (b.g * 0.3333 + c.g * 0.6667 + d.g + f.g * 0.6667 + g.g * 0.3333) / 3.0,
         (f.b * 0.3333 + g.b * 0.6667 + k.b) * 0.5);
     } else {
-      glass = backdrop(toUv(base), 0.0);
+      glass = backdrop(toUv(base), bezelLod);
     }
     if (uSaturation != 1.0) glass = max(mix(vec3(dot(glass, vec3(0.2126, 0.7152, 0.0722))), glass, uSaturation), 0.0);
   } else if (uTextured > 0.5 && (uRadial.x > 0.0 || uRadial.y > 0.0)) {
@@ -3139,6 +3145,7 @@ function createEngine(): GlassEngine | null {
       gl.deleteSync(linkFence)
       if (!bindPrograms()) {
         dead = true
+        registerGlassBackdropFlush(null)
         for (const v of views) v.lost()
         startCoast()
         engine = null
@@ -3279,6 +3286,26 @@ function createEngine(): GlassEngine | null {
   const wake = () => {
     if (!raf && !dead) raf = requestAnimationFrame(frame)
   }
+  // Synchronous same-frame backdrop flush: invoked directly at the end of CanvasEngine.draw()
+  // so every overlapping Liquid Glass button refracts frame N in the exact same VSync frame N.
+  const flushBackdrop = () => {
+    if (dead) return
+    if (!linked) {
+      wake()
+      return
+    }
+    let flushed = false
+    for (const v of views) {
+      if (!v.visible || v.repaint !== true) continue
+      const refresh = v.dirty
+      v.dirty = false
+      v.repaint = false
+      draw(v, refresh, true, undefined, false, false)
+      flushed = true
+    }
+    if (flushed) liveBackdropState.syncFlushes += 1
+  }
+  registerGlassBackdropFlush(flushBackdrop)
   const invalidateAll = () => {
     for (const v of views) v.dirty = true
     wake()
@@ -3559,6 +3586,7 @@ function createEngine(): GlassEngine | null {
   window.addEventListener('resize', invalidateAll, { passive: true })
   glCanvas.addEventListener('webglcontextlost', () => {
     dead = true
+    registerGlassBackdropFlush(null)
     for (const v of views) {
       v.lost()
       v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)

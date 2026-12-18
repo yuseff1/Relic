@@ -361,3 +361,121 @@ export function ChevronLeftIcon({ size = 16, ...rest }: RelicIconProps) {
   );
 }
 
+export function SunIcon({ size = 17, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="10" cy="10" r="3.25" />
+      <path d="M10 3v1.5M10 15.5V17M3 10h1.5M15.5 10H17M5.05 5.05l1.06 1.06M13.89 13.89l1.06 1.06M14.95 5.05l-1.06 1.06M6.11 13.89l-1.06 1.06" />
+    </svg>
+  );
+}
+
+export function MoonIcon({ size = 17, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M15.25 11.75A5.75 5.75 0 0 1 8.25 4.75a5.75 5.75 0 1 0 7 7Z" />
+    </svg>
+  );
+}
+
+export function PaperclipIcon({ size = 16, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M13.5 9.25 8.25 14.5a3 3 0 0 1-4.25-4.25l6-6a2 2 0 1 1 2.83 2.83l-5.75 5.75a1 1 0 0 1-1.41-1.41l5-5" />
+    </svg>
+  );
+}
+
+export function ContextStackIcon({ size = 16, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="3.5" y="4" width="13" height="5" rx="1.5" />
+      <rect x="3.5" y="11" width="13" height="5" rx="1.5" />
+      <path d="M6.25 6.5h.01M6.25 13.5h.01" strokeWidth={2} />
+    </svg>
+  );
+}
+
+export function ArrowUpIcon({ size = 16, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M10 15.25V4.75M5.75 9 10 4.75 14.25 9" />
+    </svg>
+  );
+}
+
+export function StopSquareIcon({ size = 14, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** First-party MCP agent node icon: central frame with two directional ports. */
+export function AgentMcpIcon({ size = 17, active = false, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect
+        x="6.25"
+        y="6.25"
+        width="7.5"
+        height="7.5"
+        rx="1.75"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.16 : 0}
+      />
+      <path d="M10 2.75v3.5M10 13.75v3.5M2.75 10h3.5M13.75 10h3.5" />
+      <circle cx="10" cy="2.5" r="0.9" fill="currentColor" stroke="none" />
+      <circle cx="17.5" cy="10" r="0.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** First-party directional curve connector icon for the Lines feature. */
+export function ConnectLineIcon({ size = 16, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="4.25" cy="14.25" r="2" />
+      <path d="M6.25 14.25C10 14.25 10 5.75 13.75 5.75" />
+      <path d="M12.25 3.75 15.25 5.75 12.25 7.75" />
+    </svg>
+  );
+}
+
+export function CopyIcon({ size = 15, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="6.75" y="6.75" width="9.5" height="9.5" rx="1.5" />
+      <path d="M13.25 6.75V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v6.75a1.5 1.5 0 0 0 1.5 1.5h1.75" />
+    </svg>
+  );
+}
+
+/** First-party spatial critique pin icon: anchored bubble pointing down-left. */
+export function PinCommentIcon({ size = 16, active = false, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path
+        d="M10 3.5a6.25 6.25 0 0 1 0 12.5H4.25a.75.75 0 0 1-.75-.75V9.75A6.25 6.25 0 0 1 10 3.5Z"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.16 : 0}
+      />
+      <path d="M7.5 9.75h5" />
+    </svg>
+  );
+}
+
+/** First-party isometric 3D CAD monolith cube icon. */
+export function CubeCadIcon({ size = 16, active = false, ...rest }: RelicIconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path
+        d="M10 2.75 16.25 6.25v7.5L10 17.25 3.75 13.75v-7.5L10 2.75Z"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.14 : 0}
+      />
+      <path d="M3.75 6.25 10 9.75l6.25-3.5M10 9.75v7.5" />
+    </svg>
+  );
+}

@@ -239,10 +239,10 @@ export function GooeyInput({
               disabled={disabled || !isExpanded}
               placeholder={isExpanded ? placeholder : "Search"}
               className={cn(
-                "h-full min-w-0 flex-1 bg-transparent text-sm text-[#F2F2F2] outline-none",
+                "h-full min-w-0 flex-1 bg-transparent text-sm text-[var(--relic-text-primary)] outline-none",
                 isExpanded
-                  ? "placeholder:text-[#A0A0A0]"
-                  : "pointer-events-none placeholder:text-[#A0A0A0]",
+                  ? "placeholder:text-[var(--relic-text-secondary)]"
+                  : "pointer-events-none placeholder:text-[var(--relic-text-secondary)]",
                 classNames?.input,
               )}
             />

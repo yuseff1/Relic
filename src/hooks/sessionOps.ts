@@ -95,6 +95,78 @@ export async function createFolderSession(params: {
   return { ok: true as const, folders, items, portalObjectId: res.data.portalObject?.id };
 }
 
+export async function groupItemsIntoFolderSession(params: {
+  rt: RelicRuntime;
+  workspaceId: string;
+  parentFolderId: string;
+  existingItems: readonly ReferenceItem[];
+  targetIds: readonly string[];
+  name: string;
+}) {
+  const targetSet = new Set(params.targetIds);
+  const targets = params.existingItems.filter((it) => targetSet.has(it.id) && it.kind !== 'folder');
+  if (targets.length < 2) return { ok: false as const, error: { message: 'Select at least two references to group.' } };
+
+  let cx = 0;
+  let cy = 0;
+  for (const it of targets) {
+    cx += it.x + it.width / 2;
+    cy += it.y + it.height / 2;
+  }
+  cx /= targets.length;
+  cy /= targets.length;
+
+  const remaining = params.existingItems.filter((it) => !targetSet.has(it.id));
+  const width = 280;
+  const height = 188;
+  const pos = findOpenPlacement(remaining, width, height, cx, cy);
+
+  const created = await params.rt.dispatch<{ folder: SpatialFolder; portalObject?: SpatialObject }>({
+    type: 'folder.create',
+    workspaceId: params.workspaceId,
+    parentFolderId: params.parentFolderId,
+    name: params.name,
+    createPortal: true,
+    portalBounds: { x: pos.x, y: pos.y, width, height },
+    actor: HUMAN_UI_ACTOR,
+    provenance: { source: 'ui' },
+  });
+  if (!created.ok) return created;
+
+  const targetFolderId = created.data.folder.id;
+  for (const it of targets) {
+    await params.rt.dispatch({
+      type: 'object.update',
+      workspaceId: params.workspaceId,
+      folderId: params.parentFolderId,
+      objectId: it.id,
+      patch: {
+        folderId: targetFolderId,
+        bounds: { x: Math.round(it.x - cx), y: Math.round(it.y - cy), width: it.width, height: it.height },
+      },
+      recordHistory: false,
+      label: `Move into ${params.name}`,
+      actor: HUMAN_UI_ACTOR,
+      provenance: { source: 'ui' },
+    });
+  }
+
+  const [folders, q] = await Promise.all([
+    params.rt.storage.listFolders(params.workspaceId),
+    params.rt.queryObjects(HUMAN_UI_ACTOR, params.workspaceId, { folderId: params.parentFolderId }),
+  ]);
+  const items = q.ok ? q.data.objects.map(spatialObjectToReferenceItem) : null;
+  return {
+    ok: true as const,
+    folders,
+    items,
+    folderId: targetFolderId,
+    portalObjectId: created.data.portalObject?.id,
+    movedCount: targets.length,
+  };
+}
+
+
 export async function deleteFolderPortalsSession(
   rt: RelicRuntime,
   workspaceId: string,

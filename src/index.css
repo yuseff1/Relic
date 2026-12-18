@@ -8,58 +8,101 @@
 
 /* ==========================================================================
    Relic Design System Tokens
-   Pure achromatic darkroom monochrome + Liquid Glass (onemorethink & Glisse)
-   Exact concentric radii, structural input borders, and 16.9:1 primary CTAs
+   Dual achromatic studio palette: White Studio (Indent-inspired) + Darkroom
+   Exact concentric radii, structural borders, and high-contrast monochrome CTAs
    ========================================================================== */
 
 :root,
-[data-theme="dark"] {
-  /* Pure achromatic monochrome palette — user artwork carries all color */
-  --relic-canvas: #101010;
-  --relic-preview: #151515;
-  --relic-control: #191919;
-  --relic-raised: #222222;
-  --relic-raised-strong: #2B2B2B;
-  --relic-text-primary: #F2F2F2;
-  --relic-text-paragraph: #DCDCDC;
-  --relic-text-secondary: #A8A8A8;
-  --relic-outline: #8C8C8C;
-  --relic-accent: #F2F2F2;
-  --relic-accent-strong: #FFFFFF;
-  --relic-accent-ink: #111111;
-  --relic-error: #F87171;
+[data-theme="light"] {
+  --relic-canvas: #FCFCFC;
+  --relic-preview: #F5F5F5;
+  --relic-control: #FFFFFF;
+  --relic-raised: #F4F4F4;
+  --relic-raised-strong: #EAEAEA;
+  --relic-text-primary: #171717;
+  --relic-text-paragraph: #262626;
+  --relic-text-secondary: #666666;
+  --relic-outline: #737373;
+  --relic-accent: #171717;
+  --relic-accent-strong: #0A0A0A;
+  --relic-accent-ink: #FFFFFF;
+  --relic-accent-active: #2E2E2E;
+  --relic-error: #DC2626;
 
-  /* Crisp dark-mode shadow-border hairlines (better-ui/surfaces.md) */
-  --relic-hairline: rgba(255, 255, 255, 0.09);
-  --relic-hairline-hover: rgba(255, 255, 255, 0.15);
-  --relic-hairline-strong: rgba(255, 255, 255, 0.18);
-  --relic-input-border: rgba(255, 255, 255, 0.16);
-  --relic-input-border-focus: rgba(255, 255, 255, 0.48);
-  --relic-image-outline: oklch(1 0 0 / 0.1);
+  /* Crisp studio light hairlines & layered micro-elevation */
+  --relic-hairline: rgba(0, 0, 0, 0.08);
+  --relic-hairline-hover: rgba(0, 0, 0, 0.14);
+  --relic-hairline-strong: rgba(0, 0, 0, 0.16);
+  --relic-hover-bg: rgba(0, 0, 0, 0.05);
+  --relic-active-bg: rgba(0, 0, 0, 0.08);
+  --relic-subtle-surface: rgba(0, 0, 0, 0.03);
+  --relic-input-border: rgba(0, 0, 0, 0.12);
+  --relic-input-border-focus: rgba(23, 23, 23, 0.42);
+  --relic-field-bg: rgba(0, 0, 0, 0.025);
+  --relic-field-focus-bg: #FFFFFF;
+  --relic-field-placeholder: rgba(23, 23, 23, 0.42);
+  --relic-field-focus-ring: rgba(0, 0, 0, 0.07);
+  --relic-selection-bg: rgba(23, 23, 23, 0.14);
+  --relic-focus-underlay: rgba(255, 255, 255, 0.94);
+  --relic-drop-backdrop: rgba(252, 252, 252, 0.80);
+  --relic-image-outline: rgba(0, 0, 0, 0.09);
+
+  --relic-card-bg: rgba(255, 255, 255, 0.93);
+  --relic-inspector-bg: rgba(255, 255, 255, 0.96);
+  --relic-scroll-fade-start: rgba(255, 255, 255, 0);
+  --relic-scroll-fade-end: rgba(255, 255, 255, 0.96);
   --relic-card-shadow:
-    0 24px 56px rgba(0, 0, 0, 0.68),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    0 0 0 1px rgba(0, 0, 0, 0.07),
+    0 4px 12px -2px rgba(0, 0, 0, 0.06),
+    0 18px 40px -10px rgba(0, 0, 0, 0.10);
 
-  /* Glisse Liquid Glass dark tokens harmonized to monochrome darkroom */
-  --lg-foreground: #F2F2F2;
-  --lg-muted: #A8A8A8;
-  --lg-fill: #F2F2F2;
-  --lg-destructive: #F87171;
-  --lg-ring: rgba(242, 242, 242, 0.72);
-  --lg-glass: rgb(24 24 24 / 0.78);
-  --lg-glass-active: rgb(42 42 42 / 0.86);
-  --lg-glass-clear: rgb(255 255 255 / 0.10);
-  --lg-glass-clear-active: rgb(255 255 255 / 0.18);
-  --lg-field-glass: rgb(18 18 18 / 0.80);
-  --lg-field-glass-active: rgb(32 32 32 / 0.88);
-  --lg-surface: rgb(24 24 24 / 0.90);
-  --lg-surface-edge: rgba(255, 255, 255, 0.11);
-  --lg-edge: rgba(255, 255, 255, 0.12);
-  --lg-placeholder: rgba(242, 242, 242, 0.44);
-  --lg-segment-track: rgba(255, 255, 255, 0.06);
-  --lg-segment-thumb: rgba(255, 255, 255, 0.15);
-  --lg-segment-label: #F2F2F2;
+  /* Wide Indent.com-inspired prompt composer tokens */
+  --relic-prompt-bg: #FFFFFF;
+  --relic-prompt-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.075),
+    0 1px 2px -0.5px rgba(0, 0, 0, 0.05),
+    0 4px 10px -2px rgba(0, 0, 0, 0.05),
+    0 12px 28px -8px rgba(0, 0, 0, 0.06);
+  --relic-prompt-shadow-focus:
+    0 0 0 1px rgba(0, 0, 0, 0.16),
+    0 2px 6px -1px rgba(0, 0, 0, 0.06),
+    0 12px 30px -8px rgba(0, 0, 0, 0.09);
+  --relic-send-idle-bg: rgba(0, 0, 0, 0.05);
+  --relic-send-idle-ink: rgba(0, 0, 0, 0.36);
+  --relic-send-active-bg: #171717;
+  --relic-send-active-ink: #FFFFFF;
+  --relic-gooey-bg: rgba(255, 255, 255, 0.94);
+  --relic-gooey-border: rgba(0, 0, 0, 0.09);
+  --relic-gooey-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  --relic-tablist-bg: rgba(0, 0, 0, 0.045);
+  --relic-tablist-edge: rgba(0, 0, 0, 0.06);
+  --relic-tab-active-bg: #FFFFFF;
+  --relic-tab-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  --relic-scroll-thumb: rgba(0, 0, 0, 0.16);
+  --relic-scroll-thumb-hover: rgba(0, 0, 0, 0.28);
+  --relic-scroll-thumb-active: rgba(0, 0, 0, 0.42);
+  --relic-media-well: #F2F2F2;
+  --relic-swatch-border: rgba(0, 0, 0, 0.14);
+
+  /* Glisse Liquid Glass light tokens */
+  --lg-foreground: #171717;
+  --lg-muted: #666666;
+  --lg-fill: #171717;
+  --lg-destructive: #DC2626;
+  --lg-ring: rgba(23, 23, 23, 0.65);
+  --lg-glass: rgb(255 255 255 / 0.88);
+  --lg-glass-active: rgb(244 244 244 / 0.96);
+  --lg-glass-clear: rgb(255 255 255 / 0.72);
+  --lg-glass-clear-active: rgb(245 245 245 / 0.90);
+  --lg-field-glass: rgb(255 255 255 / 0.92);
+  --lg-field-glass-active: rgb(248 248 248 / 0.98);
+  --lg-surface: rgb(255 255 255 / 0.95);
+  --lg-surface-edge: rgba(0, 0, 0, 0.08);
+  --lg-edge: rgba(0, 0, 0, 0.09);
+  --lg-placeholder: rgba(23, 23, 23, 0.42);
+  --lg-segment-track: rgba(0, 0, 0, 0.05);
+  --lg-segment-thumb: #FFFFFF;
+  --lg-segment-label: #171717;
 
   /* Named spacing scale (DESIGN.md: 4, 8, 12, 16, 20, 24, 32, 48 px) */
   --space-4: 4px;
@@ -93,8 +136,100 @@
   --dur-exit: 130ms;
 }
 
+[data-theme="dark"] {
+  /* Pure achromatic monochrome darkroom palette — user artwork carries all color */
+  --relic-canvas: #101010;
+  --relic-preview: #151515;
+  --relic-control: #191919;
+  --relic-raised: #222222;
+  --relic-raised-strong: #2B2B2B;
+  --relic-text-primary: #F2F2F2;
+  --relic-text-paragraph: #DCDCDC;
+  --relic-text-secondary: #A8A8A8;
+  --relic-outline: #8C8C8C;
+  --relic-accent: #F2F2F2;
+  --relic-accent-strong: #FFFFFF;
+  --relic-accent-ink: #111111;
+  --relic-accent-active: #DCDCDC;
+  --relic-error: #F87171;
+
+  /* Crisp dark-mode shadow-border hairlines (better-ui/surfaces.md) */
+  --relic-hairline: rgba(255, 255, 255, 0.09);
+  --relic-hairline-hover: rgba(255, 255, 255, 0.15);
+  --relic-hairline-strong: rgba(255, 255, 255, 0.18);
+  --relic-hover-bg: rgba(255, 255, 255, 0.08);
+  --relic-active-bg: rgba(255, 255, 255, 0.12);
+  --relic-subtle-surface: rgba(255, 255, 255, 0.04);
+  --relic-input-border: rgba(255, 255, 255, 0.16);
+  --relic-input-border-focus: rgba(255, 255, 255, 0.48);
+  --relic-field-bg: rgba(12, 12, 12, 0.72);
+  --relic-field-focus-bg: rgba(10, 10, 10, 0.88);
+  --relic-field-placeholder: rgba(242, 242, 242, 0.42);
+  --relic-field-focus-ring: rgba(255, 255, 255, 0.08);
+  --relic-selection-bg: rgba(255, 255, 255, 0.22);
+  --relic-focus-underlay: rgba(16, 16, 16, 0.90);
+  --relic-drop-backdrop: rgba(16, 16, 16, 0.68);
+  --relic-image-outline: oklch(1 0 0 / 0.1);
+
+  --relic-card-bg: rgba(22, 22, 22, 0.88);
+  --relic-inspector-bg: rgba(16, 16, 16, 0.94);
+  --relic-scroll-fade-start: rgba(16, 16, 16, 0);
+  --relic-scroll-fade-end: rgba(16, 16, 16, 0.94);
+  --relic-card-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.68),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  --relic-prompt-bg: rgba(22, 22, 22, 0.92);
+  --relic-prompt-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 4px 14px -2px rgba(0, 0, 0, 0.42),
+    0 16px 36px -8px rgba(0, 0, 0, 0.56);
+  --relic-prompt-shadow-focus:
+    0 0 0 1px rgba(255, 255, 255, 0.28),
+    0 6px 18px -2px rgba(0, 0, 0, 0.50),
+    0 18px 40px -8px rgba(0, 0, 0, 0.65);
+  --relic-send-idle-bg: rgba(255, 255, 255, 0.09);
+  --relic-send-idle-ink: rgba(255, 255, 255, 0.36);
+  --relic-send-active-bg: #F2F2F2;
+  --relic-send-active-ink: #111111;
+  --relic-gooey-bg: rgba(25, 25, 25, 0.88);
+  --relic-gooey-border: rgba(255, 255, 255, 0.13);
+  --relic-gooey-shadow: none;
+  --relic-tablist-bg: rgba(12, 12, 12, 0.76);
+  --relic-tablist-edge: rgba(255, 255, 255, 0.09);
+  --relic-tab-active-bg: rgba(255, 255, 255, 0.14);
+  --relic-tab-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --relic-scroll-thumb: rgba(255, 255, 255, 0.16);
+  --relic-scroll-thumb-hover: rgba(255, 255, 255, 0.28);
+  --relic-scroll-thumb-active: rgba(255, 255, 255, 0.42);
+  --relic-media-well: #0E0E0E;
+  --relic-swatch-border: rgba(255, 255, 255, 0.16);
+
+  /* Glisse Liquid Glass dark tokens harmonized to monochrome darkroom */
+  --lg-foreground: #F2F2F2;
+  --lg-muted: #A8A8A8;
+  --lg-fill: #F2F2F2;
+  --lg-destructive: #F87171;
+  --lg-ring: rgba(242, 242, 242, 0.72);
+  --lg-glass: rgb(24 24 24 / 0.78);
+  --lg-glass-active: rgb(42 42 42 / 0.86);
+  --lg-glass-clear: rgb(255 255 255 / 0.10);
+  --lg-glass-clear-active: rgb(255 255 255 / 0.18);
+  --lg-field-glass: rgb(18 18 18 / 0.80);
+  --lg-field-glass-active: rgb(32 32 32 / 0.88);
+  --lg-surface: rgb(24 24 24 / 0.90);
+  --lg-surface-edge: rgba(255, 255, 255, 0.11);
+  --lg-edge: rgba(255, 255, 255, 0.12);
+  --lg-placeholder: rgba(242, 242, 242, 0.44);
+  --lg-segment-track: rgba(255, 255, 255, 0.06);
+  --lg-segment-thumb: rgba(255, 255, 255, 0.15);
+  --lg-segment-label: #F2F2F2;
+}
+
 @media (max-width: 720px) {
   :root,
+  [data-theme="light"],
   [data-theme="dark"] {
     --edge-inset: 16px;
   }
@@ -104,6 +239,14 @@
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 html,
@@ -122,19 +265,18 @@ body,
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  color-scheme: dark;
 }
 
 ::selection {
-  background-color: rgba(255, 255, 255, 0.22);
+  background-color: var(--relic-selection-bg);
   color: var(--relic-text-primary);
 }
 
-/* Focus rings: dark underlay + crisp monochrome ring for 3:1+ contrast over any media */
+/* Focus rings: theme-aware underlay + crisp monochrome ring for 3:1+ contrast over any media */
 :focus-visible:not([tabindex="-1"]) {
   outline: 2px solid var(--relic-accent);
   outline-offset: 2px;
-  box-shadow: 0 0 0 4px rgba(16, 16, 16, 0.90);
+  box-shadow: 0 0 0 4px var(--relic-focus-underlay);
 }
 
 [tabindex="-1"]:focus,
@@ -145,9 +287,9 @@ body,
 
 #relic-prompt-input:focus-visible,
 #relic-creative-prompt:focus-visible,
-.relic-beui-prompt textarea:focus-visible,
-.relic-beui-prompt [data-slot="model-picker"] input:focus,
-.relic-beui-prompt [data-slot="model-picker"] input:focus-visible,
+.relic-indent-prompt textarea:focus-visible,
+.relic-indent-prompt [data-slot="model-picker"] input:focus,
+.relic-indent-prompt [data-slot="model-picker"] input:focus-visible,
 .relic-model-picker input:focus-visible,
 .lg-input input:focus-visible,
 .relic-field:focus-visible {
@@ -156,42 +298,49 @@ body,
 }
 
 .relic-gooey-surface {
-  background: rgba(25, 25, 25, 0.88);
-  color: #f2f2f2;
-  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: var(--relic-gooey-bg);
+  color: var(--relic-text-primary);
+  border: 1px solid var(--relic-gooey-border);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
-  box-shadow: none;
+  box-shadow: var(--relic-gooey-shadow);
 }
 .relic-gooey-surface input {
   appearance: none;
   -webkit-appearance: none;
-}
-.relic-gooey-surface input::placeholder { opacity: 1; }
-.relic-beui-prompt .relic-send-button {
-  display: grid !important;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: #f2f2f2 !important;
-  color: #101010 !important;
-  box-shadow: none !important;
-}
-.relic-beui-prompt .relic-send-button:disabled { opacity: 1; cursor: not-allowed; }
-.relic-model-logo { filter: invert(1); object-fit: contain; }
-
-.relic-beui-prompt textarea {
   color: var(--relic-text-primary);
 }
-.relic-beui-prompt textarea::placeholder {
+.relic-gooey-surface input::placeholder {
+  opacity: 1;
   color: var(--relic-text-secondary);
 }
-.relic-prompt-surface:has(.relic-beui-prompt textarea:focus-visible) {
-  outline: 1px solid rgba(242, 242, 242, 0.45);
-  outline-offset: 2px;
+
+/* Wide Indent.com-inspired floating prompt composer */
+.relic-indent-prompt {
+  background-color: var(--relic-prompt-bg);
+  color: var(--relic-text-primary);
+  border-radius: 20px;
+  box-shadow: var(--relic-prompt-shadow);
+  -webkit-backdrop-filter: blur(20px) saturate(1.15);
+  backdrop-filter: blur(20px) saturate(1.15);
+  transition: box-shadow var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.relic-indent-prompt:focus-within {
+  box-shadow: var(--relic-prompt-shadow-focus);
+}
+.relic-indent-prompt textarea {
+  color: var(--relic-text-primary);
+}
+.relic-indent-prompt textarea::placeholder {
+  color: var(--relic-field-placeholder);
+}
+
+/* Brand model icons: natural in light theme, inverted for dark monochrome surfaces */
+.relic-model-logo {
+  object-fit: contain;
+}
+[data-theme="dark"] .relic-model-logo {
+  filter: invert(1);
 }
 
 /* Search and model picker live above the canvas without lighting nearby cards. */
@@ -206,12 +355,23 @@ body,
   box-shadow: 0 0 0 1.5px var(--relic-input-border-focus);
 }
 
-/* Guarantee crisp dark-mode readability on Liquid Glass hosts over bright media */
-[data-glass-host][data-glass-tone="light"] {
+/* Guarantee crisp optical readability on Liquid Glass hosts over both bright and dark media */
+[data-theme="dark"] [data-glass-host] {
   color: var(--relic-text-primary);
+  text-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.36);
+}
+[data-theme="light"] [data-glass-host] {
+  color: var(--relic-text-primary);
+  text-shadow: 0 0.5px 1.5px rgba(255, 255, 255, 0.55);
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-glass-host] {
+    background-color: var(--relic-control) !important;
+    border: 1px solid var(--relic-hairline-strong) !important;
+  }
 }
 
-/* Lightweight darkroom primitives replacing un-tree-shakeable Glisse CSS/JS */
+/* Lightweight studio primitives */
 .lg-glass {
   position: relative;
   border-radius: var(--radius-card);
@@ -242,7 +402,7 @@ body,
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px var(--lg-edge);
   transition: background-color var(--dur-press) var(--ease-out), color var(--dur-press) var(--ease-out), transform var(--dur-press) var(--ease-out), box-shadow var(--dur-press) var(--ease-out);
 }
 
@@ -260,7 +420,7 @@ body,
 
 .lg-button[data-variant="clear"] {
   background-color: var(--lg-glass-clear);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px var(--lg-edge);
 }
 
 .lg-button[data-variant="plain"] {
@@ -285,16 +445,16 @@ body,
     background-color: var(--lg-glass-clear-active);
   }
   .lg-button[data-variant="plain"]:not(:disabled):hover {
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: var(--relic-hover-bg);
   }
 }
 
-/* Unified Liquid Glass card surface: single clean specular rim, exact 28px concentric outer radius */
+/* Unified Liquid Glass card surface: single clean rim, exact 28px concentric outer radius */
 .relic-glass-card.lg-glass {
   border-radius: var(--radius-card);
   corner-shape: squircle;
   border: 0;
-  background-color: rgba(22, 22, 22, 0.84);
+  background-color: var(--relic-card-bg);
   background-image: none;
   -webkit-backdrop-filter: blur(22px) saturate(1.2);
   backdrop-filter: blur(22px) saturate(1.2);
@@ -302,9 +462,26 @@ body,
   overscroll-behavior: contain;
 }
 
-/* Inspector matte backing over bright posters & light media (UI-02, >= 4.5:1 guaranteed) */
+/* Compact concentric popover: 20px outer = 10px padding + 10px inner control, 7px thumb */
+.relic-compact-popover {
+  --radius-card: 20px;
+  --radius-control: 10px;
+  --radius-thumb: 7px;
+}
+
+.relic-compact-popover .relic-tablist {
+  height: 32px;
+}
+
+.relic-compact-popover .relic-tab {
+  height: 26px;
+  padding-inline: 8px;
+  font-size: 12px;
+}
+
+/* Inspector matte backing over bright/dark media (UI-02, >= 4.5:1 guaranteed) */
 .relic-inspector-card.lg-glass {
-  background-color: rgba(16, 16, 16, 0.94);
+  background-color: var(--relic-inspector-bg);
   -webkit-backdrop-filter: blur(24px) saturate(1.1);
   backdrop-filter: blur(24px) saturate(1.1);
 }
@@ -314,20 +491,20 @@ body,
   width: 100%;
   border-radius: var(--radius-control);
   corner-shape: squircle;
-  background-color: rgba(12, 12, 12, 0.72);
+  background-color: var(--relic-field-bg);
   border: 1px solid var(--relic-input-border);
   color: var(--relic-text-primary);
   transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 
 .relic-field::placeholder {
-  color: rgba(242, 242, 242, 0.42);
+  color: var(--relic-field-placeholder);
 }
 
 .relic-field:focus {
   border-color: var(--relic-input-border-focus);
-  background-color: rgba(10, 10, 10, 0.88);
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+  background-color: var(--relic-field-focus-bg);
+  box-shadow: 0 0 0 3px var(--relic-field-focus-ring);
 }
 
 .relic-field[aria-invalid="true"] {
@@ -344,8 +521,8 @@ body,
   height: 36px;
   border-radius: var(--radius-control);
   corner-shape: squircle;
-  background-color: rgba(12, 12, 12, 0.76);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+  background-color: var(--relic-tablist-bg);
+  box-shadow: inset 0 0 0 1px var(--relic-tablist-edge);
 }
 
 .relic-tab {
@@ -371,15 +548,15 @@ body,
 }
 
 .relic-tab[aria-selected="true"] {
-  background-color: rgba(255, 255, 255, 0.14);
+  background-color: var(--relic-tab-active-bg);
   color: var(--relic-text-primary);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: var(--relic-tab-active-shadow);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .relic-tab[aria-selected="false"]:hover {
     color: var(--relic-text-primary);
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: var(--relic-hover-bg);
   }
 }
 
@@ -390,31 +567,29 @@ body,
   bottom: 0;
   height: 36px;
   pointer-events: none;
-  background: linear-gradient(to bottom, rgba(16, 16, 16, 0), rgba(16, 16, 16, 0.94));
+  background: linear-gradient(to bottom, var(--relic-scroll-fade-start), var(--relic-scroll-fade-end));
   border-bottom-left-radius: var(--radius-card);
   border-bottom-right-radius: var(--radius-card);
 }
 
-/* High-contrast monochrome primary filled action (16.9:1 contrast: #111111 ink on solid #F2F2F2 fill) */
+/* High-contrast monochrome primary filled action (16.9:1+ in both White and Dark themes) */
 .lg-button[data-variant="filled"] {
-  --lg-button-fill: #F2F2F2;
-  background-color: #F2F2F2 !important;
-  color: #111111 !important;
+  --lg-button-fill: var(--relic-accent);
+  background-color: var(--relic-accent);
+  color: var(--relic-accent-ink);
   font-weight: 500;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    0 1px 2px rgba(0, 0, 0, 0.36);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .lg-button[data-variant="filled"]:not(:disabled):hover {
-    background-color: #FFFFFF !important;
-    color: #0C0C0C !important;
+    background-color: var(--relic-accent-strong);
+    color: var(--relic-accent-ink);
   }
 }
 
 .lg-button[data-variant="filled"]:not(:disabled):active {
-  background-color: #DCDCDC !important;
+  background-color: var(--relic-accent-active);
 }
 
 /* Concentric 12px primary CTA when placed inside a 28px/16px card */
@@ -446,7 +621,7 @@ body,
 
 @media (hover: hover) and (pointer: fine) {
   .relic-btn:not(:disabled):hover {
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: var(--relic-hover-bg);
     color: var(--relic-text-primary);
   }
 }
@@ -501,28 +676,32 @@ body,
 }
 
 .relic-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--relic-scroll-thumb);
   border-radius: 9999px;
 }
 
 .relic-scroll:hover::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.28);
+  background: var(--relic-scroll-thumb-hover);
 }
 
 .relic-scroll::-webkit-scrollbar-thumb:active {
-  background: rgba(255, 255, 255, 0.42);
+  background: var(--relic-scroll-thumb-active);
 }
 
 @supports not selector(::-webkit-scrollbar) {
   .relic-scroll {
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+    scrollbar-color: var(--relic-scroll-thumb) transparent;
   }
 }
 
 /* High contrast mode support */
 @media (prefers-contrast: more) {
   :root,
+  [data-theme="light"] {
+    --relic-input-border: rgba(0, 0, 0, 0.45);
+    --relic-card-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+  }
   [data-theme="dark"] {
     --relic-input-border: rgba(255, 255, 255, 0.45);
     --relic-card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);

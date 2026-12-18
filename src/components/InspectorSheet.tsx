@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Glass } from './RelicPrimitives';
-import type { ReferenceItem } from '../types/relic';
+import type { CanvasConnection, CreativeDirectionSpec, DetailQuality, ReferenceItem, SpatialFrameTint } from '../types/relic';
+import type { TasteMemoryLedger, TasteScope } from '../creative/tasteMemory';
 import { formatByteSize, formatTimecode } from '../core/capture';
 import {
   extractSyntheticFrameBlob,
   extractVideoElementFrameBlob,
 } from '../core/extractFrame';
+import { computeLocalTasteProfile, findSimilarItems, getItemHexPalette } from '../core/tasteEngine';
 import { renderSyntheticVideoFrame } from '../core/videoSynthesizer';
 import { RangeSlider } from './liquid-glass/controls/RangeSlider';
 import {
@@ -21,37 +23,71 @@ import {
   TrashIcon,
 } from '../icons/RelicIcons';
 
+const LazyCreativeDirectionInspector = lazy(() => import('./CreativeDirectionInspector'));
+
+export interface InspectorCreativeHandlers {
+  tasteLedger: TasteMemoryLedger | null;
+  onAddDetailRegion: (
+    item: ReferenceItem,
+    input: { label: string; quality: DetailQuality; note?: string; x: number; y: number; w: number; h: number },
+  ) => Promise<void>;
+  onRemoveDetailRegion: (item: ReferenceItem, regionId: string) => Promise<void>;
+  onUpdateDirection: (item: ReferenceItem, patch: Partial<CreativeDirectionSpec>) => Promise<void>;
+  onAcceptDirection: (item: ReferenceItem) => Promise<void>;
+  onRejectDirection: (item: ReferenceItem) => Promise<void>;
+  onDuplicateDirection: () => void;
+  onExportPng: (item: ReferenceItem) => Promise<void>;
+  onCopyCss: (item: ReferenceItem) => Promise<void>;
+  onConfirmTasteRule: (item: ReferenceItem, statement: string, scope: TasteScope) => Promise<void>;
+  onPromoteSignal: (signalId: string, scope: TasteScope) => Promise<void>;
+  onDismissSignal: (signalId: string) => Promise<void>;
+  onUpdateTasteRule: (ruleId: string, statement: string) => Promise<void>;
+  onDeleteTasteRule: (ruleId: string) => Promise<void>;
+}
+
 interface InspectorSheetProps {
+  theme?: 'light' | 'dark';
   item: ReferenceItem | null;
   allItems: ReferenceItem[];
+  connections?: readonly CanvasConnection[];
   resolveAssetBlob: (assetId: string) => Promise<Blob | null>;
   onClose: () => void;
   onUpdate: (id: string, patch: Partial<ReferenceItem>) => void;
   onFlushEdits?: () => void;
   onDelete: (id: string) => void;
   onExtractFrame: (parentVideo: ReferenceItem, blob: Blob, timeSec: number, width: number, height: number) => void;
+  onExtractShotStrip?: (parentVideo: ReferenceItem) => Promise<void>;
+  onExtractPalette?: (sourceItem: ReferenceItem) => Promise<void>;
   onFetchPreview?: (item: ReferenceItem) => Promise<void>;
   onFocusItem: (id: string) => void;
+  creative?: InspectorCreativeHandlers;
 }
 
 export function InspectorSheet({
+  theme = 'light',
   item,
   allItems,
+  connections = [],
   resolveAssetBlob,
   onClose,
   onUpdate,
   onFlushEdits,
   onDelete,
   onExtractFrame,
+  onExtractShotStrip,
+  onExtractPalette,
   onFetchPreview,
   onFocusItem,
+  creative,
 }: InspectorSheetProps) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState('');
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
   const [extracting, setExtracting] = useState(false);
+  const [extractingStrip, setExtractingStrip] = useState(false);
   const [fetchingPreview, setFetchingPreview] = useState(false);
+  const [tasteCopied, setTasteCopied] = useState(false);
   const [canScrollMore, setCanScrollMore] = useState(false);
 
   const syntheticCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -81,11 +117,14 @@ export function InspectorSheet({
     };
   }, [item?.id, item?.assetId, resolveAssetBlob]);
 
-  // Reset playback state when switching inspected item
+  // Reset playback and scroll state when switching inspected item
   useEffect(() => {
     setIsPlaying(false);
     setTagDraft('');
     setPlayheadSec(item?.video?.currentPreviewSec ?? 0);
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
+    }
   }, [item?.id, item?.video?.currentPreviewSec]);
 
   const restoreFocusOnClose = useCallback(() => {
@@ -292,7 +331,7 @@ export function InspectorSheet({
     >
       <Glass
         variant="regular"
-        className="relic-glass-card relic-inspector-card relative flex h-full w-full flex-col overflow-hidden text-[#F2F2F2]"
+        className="relic-glass-card relic-inspector-card relative flex h-full w-full flex-col overflow-hidden text-[var(--relic-text-primary)]"
       >
         {/* Top bar */}
         <div
@@ -300,9 +339,11 @@ export function InspectorSheet({
           style={{ borderBottom: '1px solid var(--relic-hairline)' }}
         >
           <div className="min-w-0 flex-1 text-[12px]" style={{ color: 'var(--relic-text-secondary)' }}>
-            <span className="capitalize">{item.kind === 'note' && item.assetId ? 'File' : item.kind}</span>
+            <span className="capitalize">
+              {item.creativeDirection ? 'Direction' : item.kind === 'note' && item.assetId ? 'File' : item.kind}
+            </span>
             <span aria-hidden="true"> · </span>
-            <span>{archiveLabel}</span>
+            <span>{item.creativeDirection ? (item.creativeDirection.providerId === 'local-deterministic' ? 'Local studio' : item.creativeDirection.modelId) : archiveLabel}</span>
           </div>
           <div className="flex items-center gap-1">
             {item.provenance.sourceUrl && (
@@ -348,13 +389,25 @@ export function InspectorSheet({
           onScroll={syncScrollCue}
           className="relic-scroll flex-1 overflow-y-auto px-4 pt-4 pb-6"
         >
+          {/* Creative Direction Editor (lazy-loaded when inspecting a direction draft) */}
+          {item.creativeDirection && creative && (
+            <Suspense fallback={null}>
+              <LazyCreativeDirectionInspector
+                item={item}
+                onFocusItem={onFocusItem}
+                onFlushEdits={onFlushEdits}
+                {...creative}
+              />
+            </Suspense>
+          )}
+
           {/* Media Stage */}
-          {item.kind === 'video' ? (
+          {item.creativeDirection ? null : item.kind === 'video' ? (
             <div className="mb-4 flex flex-col gap-3">
               <div
                 className="relative aspect-video w-full overflow-hidden rounded-[12px]"
                 style={{
-                  backgroundColor: '#0E0E0E',
+                  backgroundColor: 'var(--relic-media-well)',
                   outline: '1px solid var(--relic-image-outline)',
                   outlineOffset: '-1px',
                 }}
@@ -391,8 +444,8 @@ export function InspectorSheet({
                       <RangeSlider
                         label=""
                         showValue={false}
-                        theme="dark"
-                        color="#E8E8E8"
+                        theme={theme}
+                        color={theme === 'dark' ? '#E8E8E8' : '#171717'}
                         size="sm"
                         lensScale={0.76}
                         min={0}
@@ -454,7 +507,7 @@ export function InspectorSheet({
                         aria-label={isPlaying ? 'Pause video' : 'Play video'}
                         className="relic-btn flex h-8 w-8 items-center justify-center rounded-full"
                         style={{
-                          backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                          backgroundColor: 'var(--relic-active-bg)',
                           color: 'var(--relic-text-primary)',
                         }}
                       >
@@ -481,25 +534,85 @@ export function InspectorSheet({
                       </button>
                     </div>
 
-                    {/* Single primary monochrome action in view: Extract frame */}
-                    <Button
-                      variant="filled"
-                      loading={extracting}
-                      icon={<ExtractFrameIcon size={15} />}
-                      onClick={handleExtractFrame}
-                      className="relic-card-cta"
-                      data-testid="inspector-extract-frame"
-                    >
-                      {extracting ? 'Extracting…' : 'Extract frame'}
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      {onExtractShotStrip && (
+                        <Button
+                          size="sm"
+                          variant="plain"
+                          loading={extractingStrip}
+                          onClick={async () => {
+                            if (extractingStrip) return;
+                            setExtractingStrip(true);
+                            try {
+                              await onExtractShotStrip(item);
+                            } finally {
+                              setExtractingStrip(false);
+                            }
+                          }}
+                          data-testid="inspector-shot-strip"
+                        >
+                          {extractingStrip ? 'Sampling…' : '6-Shot strip'}
+                        </Button>
+                      )}
+                      <Button
+                        variant="filled"
+                        loading={extracting}
+                        icon={<ExtractFrameIcon size={15} />}
+                        onClick={handleExtractFrame}
+                        className="relic-card-cta"
+                        data-testid="inspector-extract-frame"
+                      >
+                        {extracting ? 'Extracting…' : 'Extract frame'}
+                      </Button>
+                    </div>
                   </div>
+                  {item.video?.shotMarkers && item.video.shotMarkers.length > 0 && (
+                    <div
+                      data-testid="inspector-shot-pacing"
+                      className="rounded-[10px] p-2.5"
+                      style={{
+                        backgroundColor: 'var(--relic-subtle-surface)',
+                        border: '1px solid var(--relic-hairline)',
+                      }}
+                    >
+                      <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                        <span className="font-medium" style={{ color: 'var(--relic-text-primary)' }}>
+                          Shot pacing · {item.video.pacingLabel || 'measured'}
+                        </span>
+                        {item.video.avgShotSec && (
+                          <span className="tabular font-mono" style={{ color: 'var(--relic-text-secondary)' }}>
+                            {item.video.avgShotSec}s ASL
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {item.video.shotMarkers.map((m, idx) => (
+                          <button
+                            key={`${m.timeSec}-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              setPlayheadSec(m.timeSec);
+                              if (videoElRef.current) videoElRef.current.currentTime = m.timeSec;
+                            }}
+                            className="tabular rounded-[6px] px-2 py-0.5 font-mono text-[10.5px] transition-colors hover:bg-[var(--relic-hover-bg)]"
+                            style={{
+                              border: '1px solid var(--relic-hairline-strong)',
+                              color: 'var(--relic-text-secondary)',
+                            }}
+                          >
+                            {m.label} · {formatTimecode(m.timeSec)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           ) : (item.kind === 'image' || (item.kind === 'website' && mediaSrc)) && mediaSrc ? (
             <div
               className="mb-4 flex max-h-[260px] w-full items-center justify-center overflow-hidden rounded-[12px]"
-              style={{ backgroundColor: '#0E0E0E' }}
+              style={{ backgroundColor: 'var(--relic-media-well)' }}
             >
               <img
                 src={mediaSrc}
@@ -516,7 +629,7 @@ export function InspectorSheet({
             <div
               className="mb-4 rounded-[12px] p-5"
               style={{
-                backgroundColor: 'rgba(16, 16, 16, 0.72)',
+                backgroundColor: 'var(--relic-field-bg)',
                 outline: '1px solid var(--relic-image-outline)',
                 outlineOffset: '-1px',
               }}
@@ -554,10 +667,17 @@ export function InspectorSheet({
               aria-label="Reference title"
               type="text"
               value={item.title}
-              onChange={(e) => onUpdate(item.id, { title: e.target.value })}
+              onChange={(e) =>
+                onUpdate(
+                  item.id,
+                  item.frame
+                    ? { title: e.target.value, frame: { ...item.frame, label: e.target.value } }
+                    : { title: e.target.value },
+                )
+              }
               onBlur={() => onFlushEdits?.()}
               data-testid="inspector-title-input"
-              className="w-full rounded-[8px] bg-transparent px-1.5 py-1 -mx-1.5 text-[17px] font-medium leading-6 outline-none focus:bg-black/30"
+              className="w-full rounded-[8px] bg-transparent px-1.5 py-1 -mx-1.5 text-[17px] font-medium leading-6 outline-none focus:bg-[var(--relic-hover-bg)]"
               style={{ color: 'var(--relic-text-primary)' }}
             />
             {item.subtitle && (
@@ -565,11 +685,48 @@ export function InspectorSheet({
                 {item.subtitle}
               </p>
             )}
+            {item.frame && (
+              <div className="mt-2.5 flex items-center gap-1.5" data-testid="inspector-frame-tints">
+                <span className="text-[11px]" style={{ color: 'var(--relic-text-secondary)' }}>
+                  Tint
+                </span>
+                {(['neutral', 'warm', 'sand', 'cool', 'slate'] as SpatialFrameTint[]).map((tint) => {
+                  const active = (item.frame?.tint || 'neutral') === tint;
+                  const swatch =
+                    tint === 'warm'
+                      ? '#B5926C'
+                      : tint === 'sand'
+                        ? '#BCA584'
+                        : tint === 'cool'
+                          ? '#6E8CA8'
+                          : tint === 'slate'
+                            ? '#545C68'
+                            : '#8A8A8A';
+                  return (
+                    <button
+                      key={tint}
+                      type="button"
+                      data-testid={`frame-tint-${tint}`}
+                      onClick={() => onUpdate(item.id, { frame: { ...item.frame!, tint } })}
+                      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] capitalize"
+                      style={{
+                        border: active ? '1px solid var(--relic-accent)' : '1px solid var(--relic-hairline-strong)',
+                        backgroundColor: active ? 'var(--relic-active-bg)' : 'transparent',
+                        color: 'var(--relic-text-primary)',
+                      }}
+                    >
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: swatch }} />
+                      {tint}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {blobUrl && item.provenance.originalFilename && (
             <a href={blobUrl} download={item.provenance.originalFilename}
-              className="mb-3 inline-flex min-h-8 items-center text-[13px] text-[#F2F2F2] underline underline-offset-4">
+              className="mb-3 inline-flex min-h-8 items-center text-[13px] text-[var(--relic-text-primary)] underline underline-offset-4">
               Download original
             </a>
           )}
@@ -611,7 +768,7 @@ export function InspectorSheet({
           {item.provenance.archiveStatus === 'canonical-link' &&
             item.provenance.sourceUrl &&
             onFetchPreview && (
-              <div className="mb-4 flex items-center justify-between gap-3 rounded-[12px] px-3 py-2.5" style={{ backgroundColor: 'rgba(255, 255, 255, 0.04)', border: '1px solid var(--relic-hairline)' }}>
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-[12px] px-3 py-2.5" style={{ backgroundColor: 'var(--relic-subtle-surface)', border: '1px solid var(--relic-hairline)' }}>
                 <span className="text-[12px] leading-4" style={{ color: 'var(--relic-text-secondary)' }}>
                   Saved locally as a link. Fetch preview image only if you want one.
                 </span>
@@ -652,12 +809,7 @@ export function InspectorSheet({
               onBlur={() => onFlushEdits?.()}
               placeholder="Record why you saved this — typography, light, pacing, structure…"
               data-testid="inspector-note-input"
-              className="relic-scroll w-full resize-none rounded-[12px] px-3 py-2 text-[16px] sm:text-[13px] leading-5 outline-none placeholder:text-[#8A8A8A]"
-              style={{
-                backgroundColor: 'rgba(16, 16, 16, 0.72)',
-                color: 'var(--relic-text-primary)',
-                border: '1px solid var(--relic-hairline)',
-              }}
+              className="relic-field relic-scroll w-full resize-none px-3 py-2 text-[16px] sm:text-[13px] leading-5 outline-none"
             />
           </div>
 
@@ -713,7 +865,7 @@ export function InspectorSheet({
                 aria-label="Add tag"
                 className="relic-btn flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[12px]"
                 style={{
-                  backgroundColor: 'rgba(255, 255, 255, 0.10)',
+                  backgroundColor: 'var(--relic-active-bg)',
                   color: 'var(--relic-text-primary)',
                 }}
               >
@@ -722,38 +874,160 @@ export function InspectorSheet({
             </form>
           </div>
 
-          {/* Related References (parent video, extracted frames, or shared tags) */}
-          {relatedItems.length > 0 && (
-            <div className="pt-3" style={{ borderTop: '1px solid var(--relic-hairline)' }}>
-              <div
-                className="mb-2 flex items-center gap-1.5 text-[12px]"
-                style={{ color: 'var(--relic-text-secondary)' }}
-              >
-                <RelatedIcon size={15} />
-                <span>Related on canvas</span>
-              </div>
-              <div className="flex flex-col gap-1">
-                {relatedItems.map((rel) => (
-                  <button
-                    key={rel.id}
-                    type="button"
-                    onClick={() => onFocusItem(rel.id)}
-                    className="relic-btn flex min-h-[34px] w-full items-center justify-between gap-2 rounded-[10px] px-2.5 text-start text-[13px]"
-                    style={{ color: 'var(--relic-text-primary)' }}
-                  >
-                    <span className="min-w-0 truncate">{rel.title}</span>
-                    <span className="shrink-0 text-[11px]" style={{ color: 'var(--relic-outline)' }}>
-                      {rel.sourceVideoId === item.id
-                        ? 'Extracted frame'
-                        : rel.id === item.sourceVideoId
-                          ? 'Source video'
-                          : rel.kind}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
+          {/* Marked Visual Detail Regions & Taste Memory for non-direction references */}
+          {!item.creativeDirection && item.kind !== 'folder' && creative && (
+            <Suspense fallback={null}>
+              <LazyCreativeDirectionInspector
+                item={item}
+                onFocusItem={onFocusItem}
+                onFlushEdits={onFlushEdits}
+                {...creative}
+              />
+            </Suspense>
           )}
+
+          {/* Extracted Color Palette Swatches */}
+          {!item.frame && item.kind !== 'folder' && (() => {
+            const hexes = getItemHexPalette(item);
+            if (hexes.length === 0 && !onExtractPalette) return null;
+            return (
+              <div className="mb-4 pt-3" style={{ borderTop: '1px solid var(--relic-hairline)' }}>
+                <div className="mb-2 flex items-center justify-between text-[12px]">
+                  <span style={{ color: 'var(--relic-text-secondary)' }}>Color palette</span>
+                  {onExtractPalette && item.typography?.classification !== 'Color swatch' && (
+                    <button
+                      type="button"
+                      data-testid="inspector-extract-palette"
+                      onClick={() => void onExtractPalette(item)}
+                      className="text-[11.5px] font-medium underline-offset-4 hover:underline"
+                      style={{ color: 'var(--relic-text-primary)' }}
+                    >
+                      Drop palette card
+                    </button>
+                  )}
+                </div>
+                {hexes.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5" data-testid="inspector-palette-swatches">
+                    {hexes.slice(0, 6).map((hex) => (
+                      <span
+                        key={hex}
+                        className="inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 font-mono text-[10.5px]"
+                        style={{
+                          backgroundColor: 'var(--relic-subtle-surface)',
+                          border: '1px solid var(--relic-hairline)',
+                          color: 'var(--relic-text-secondary)',
+                        }}
+                      >
+                        <span
+                          className="h-3 w-3 rounded-[4px]"
+                          style={{ backgroundColor: hex, border: '1px solid rgba(128,128,128,0.25)' }}
+                        />
+                        {hex}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Visually & Creatively Similar (Local Taste Similarity Engine) */}
+          {(() => {
+            const similar = findSimilarItems(item.id, allItems, connections, 4);
+            const fallback = similar.length > 0 ? [] : relatedItems;
+            if (similar.length === 0 && fallback.length === 0) return null;
+            return (
+              <div className="mb-4 pt-3" style={{ borderTop: '1px solid var(--relic-hairline)' }} data-testid="inspector-similar-section">
+                <div
+                  className="mb-2 flex items-center gap-1.5 text-[12px]"
+                  style={{ color: 'var(--relic-text-secondary)' }}
+                >
+                  <RelatedIcon size={15} />
+                  <span>{similar.length > 0 ? 'Similar on this board' : 'Related on canvas'}</span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  {similar.length > 0
+                    ? similar.map((m) => (
+                        <button
+                          key={m.item.id}
+                          type="button"
+                          onClick={() => onFocusItem(m.item.id)}
+                          className="relic-btn flex min-h-[34px] w-full items-center justify-between gap-2 rounded-[10px] px-2.5 text-start text-[12.5px]"
+                          style={{ color: 'var(--relic-text-primary)' }}
+                        >
+                          <span className="min-w-0 truncate">{m.item.title}</span>
+                          <span className="shrink-0 text-[10.5px]" style={{ color: 'var(--relic-outline)' }}>
+                            {m.reasons[0] || m.item.kind}
+                          </span>
+                        </button>
+                      ))
+                    : fallback.map((rel) => (
+                        <button
+                          key={rel.id}
+                          type="button"
+                          onClick={() => onFocusItem(rel.id)}
+                          className="relic-btn flex min-h-[34px] w-full items-center justify-between gap-2 rounded-[10px] px-2.5 text-start text-[13px]"
+                          style={{ color: 'var(--relic-text-primary)' }}
+                        >
+                          <span className="min-w-0 truncate">{rel.title}</span>
+                          <span className="shrink-0 text-[11px]" style={{ color: 'var(--relic-outline)' }}>
+                            {rel.sourceVideoId === item.id
+                              ? 'Extracted frame'
+                              : rel.id === item.sourceVideoId
+                                ? 'Source video'
+                                : rel.kind}
+                          </span>
+                        </button>
+                      ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Local Board Taste DNA (100% offline, zero AI cost) */}
+          {(() => {
+            const profile = computeLocalTasteProfile(allItems, connections);
+            if (profile.itemCount < 2) return null;
+            return (
+              <div
+                data-testid="inspector-taste-dna"
+                className="rounded-[12px] p-3"
+                style={{
+                  backgroundColor: 'var(--relic-subtle-surface)',
+                  border: '1px solid var(--relic-hairline)',
+                }}
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold" style={{ color: 'var(--relic-text-primary)' }}>
+                    Board Taste DNA
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="inspector-copy-taste-brief"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(profile.brief).catch(() => {});
+                      setTasteCopied(true);
+                      setTimeout(() => setTasteCopied(false), 1800);
+                    }}
+                    className="text-[11px] font-medium underline-offset-4 hover:underline"
+                    style={{ color: 'var(--relic-text-secondary)' }}
+                  >
+                    {tasteCopied ? 'Copied' : 'Copy brief'}
+                  </button>
+                </div>
+                {profile.paletteDna.length > 0 && (
+                  <div className="mb-2 flex h-5 overflow-hidden rounded-[7px]" style={{ border: '1px solid var(--relic-hairline)' }}>
+                    {profile.paletteDna.slice(0, 6).map((sw) => (
+                      <div key={sw.hex} title={`${sw.hex} (${sw.count})`} className="flex-1" style={{ backgroundColor: sw.hex }} />
+                    ))}
+                  </div>
+                )}
+                <p className="text-[11.5px] leading-4" style={{ color: 'var(--relic-text-secondary)' }}>
+                  {profile.brief}
+                </p>
+              </div>
+            );
+          })()}
         </div>
         {canScrollMore && <div className="relic-scroll-fade" aria-hidden="true" />}
       </Glass>

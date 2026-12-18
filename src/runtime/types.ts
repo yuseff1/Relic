@@ -1,17 +1,20 @@
 import type {
-  ArchiveStatus, ArticleMeta, AssetRecord, CameraState, CapabilityPayloadRecord,
-  CapabilityPayloadType, FolderPortalMeta, Provenance, ReferenceItem, ReferenceKind,
-  SpatialFolder, SpatialFolderWorkingState, TypographyMeta, VideoMeta, Workspace, WorldRect,
+  ArchiveStatus, ArticleMeta, AssetRecord, CadArtifactMeta, CameraState, CanvasComment, CanvasConnection, CapabilityPayloadRecord,
+  CapabilityPayloadType, CreativeDirectionSpec, DetailQuality, DetailRegion,
+  DirectionAttribution, DirectionFormat, FolderPortalMeta, LiveArtifactMeta, LiveArtifactRevision, Provenance, ReferenceItem,
+  ReferenceKind, SketchMeta, SpatialFolder, SpatialFolderWorkingState, SpatialFrameMeta, TypographyMeta, VideoMeta,
+  Workspace, WorldRect,
 } from '../types/relic';
 import { rootFolderId } from '../types/relic';
 import type { ResourceBudgetConfig, ResourceCategory, ResourceLease } from './resourceGovernor';
 
 export { rootFolderId };
 export type {
-  ArchiveStatus, ArticleMeta, AssetRecord, CameraState, CapabilityPayloadRecord,
-  CapabilityPayloadType, FolderPortalMeta, Provenance, ReferenceItem, ReferenceKind,
-  ResourceBudgetConfig, ResourceCategory, ResourceLease, SpatialFolder,
-  SpatialFolderWorkingState, TypographyMeta, VideoMeta, Workspace, WorldRect,
+  ArchiveStatus, ArticleMeta, AssetRecord, CadArtifactMeta, CameraState, CanvasComment, CanvasConnection, CapabilityPayloadRecord,
+  CapabilityPayloadType, CreativeDirectionSpec, DetailQuality, DetailRegion,
+  DirectionAttribution, DirectionFormat, FolderPortalMeta, LiveArtifactMeta, LiveArtifactRevision, Provenance, ReferenceItem,
+  ReferenceKind, ResourceBudgetConfig, ResourceCategory, ResourceLease, SketchMeta, SpatialFolder,
+  SpatialFolderWorkingState, SpatialFrameMeta, TypographyMeta, VideoMeta, Workspace, WorldRect,
 };
 
 export type SpatialObjectKind = 'reference' | 'media' | 'document' | 'web-preview' | 'terminal' | 'agent-session' | 'generated-app' | 'folder';
@@ -35,10 +38,10 @@ export type CapabilityScope =
   | 'permission.grant' | 'network.fetch' | 'exec.shell' | 'fs.host';
 
 export type SpatialObjectPayload =
-  | { kind: 'reference'; legacyKind: 'image' | 'typography'; typography?: TypographyMeta; capabilityType?: CapabilityPayloadType; payloadId?: string }
-  | { kind: 'media'; legacyKind: 'video'; video?: VideoMeta; sourceVideoId?: string; sourceTimestampSec?: number; capabilityType?: CapabilityPayloadType; payloadId?: string }
-  | { kind: 'document'; legacyKind: 'article' | 'note'; article?: ArticleMeta; bodyMarkdown?: string; capabilityType?: CapabilityPayloadType; payloadId?: string }
-  | { kind: 'web-preview'; legacyKind: 'website'; url: string; sandboxMode: 'snapshot-only' | 'opaque-iframe' | 'focused-webview'; capabilityType?: CapabilityPayloadType; payloadId?: string }
+  | { kind: 'reference'; legacyKind: 'image' | 'typography'; typography?: TypographyMeta; sourceVideoId?: string; sourceTimestampSec?: number; paletteHexes?: string[]; detailRegions?: DetailRegion[]; capabilityType?: CapabilityPayloadType; payloadId?: string }
+  | { kind: 'media'; legacyKind: 'video'; video?: VideoMeta; sourceVideoId?: string; sourceTimestampSec?: number; paletteHexes?: string[]; detailRegions?: DetailRegion[]; capabilityType?: CapabilityPayloadType; payloadId?: string }
+  | { kind: 'document'; legacyKind: 'article' | 'note'; article?: ArticleMeta; bodyMarkdown?: string; detailRegions?: DetailRegion[]; creativeDirection?: CreativeDirectionSpec; sketch?: SketchMeta; frame?: SpatialFrameMeta; paletteHexes?: string[]; capabilityType?: CapabilityPayloadType; payloadId?: string }
+  | { kind: 'web-preview'; legacyKind: 'website'; url: string; sandboxMode: 'snapshot-only' | 'opaque-iframe' | 'focused-webview'; liveArtifact?: LiveArtifactMeta; cadArtifact?: CadArtifactMeta; paletteHexes?: string[]; detailRegions?: DetailRegion[]; capabilityType?: CapabilityPayloadType; payloadId?: string }
   | { kind: 'terminal'; shellLabel: string; cwdScope?: string; lastExitCode?: number }
   | { kind: 'agent-session'; provider: 'claude-code' | 'codex' | 'opencode' | 'custom'; protocol: 'acp' | 'mcp' | 'stream-json' | 'headless'; sessionId: string; goal: string; lastSummary?: string }
   | { kind: 'generated-app'; entrySpec: string; sandboxOrigin: 'opaque'; grantedCapabilities: CapabilityScope[] }
@@ -165,7 +168,14 @@ export const makeRootFolder = (ws: Workspace): SpatialFolder => ({
 });
 
 export function referenceItemToSpatialObject(item: ReferenceItem, actorId = HUMAN_UI_ACTOR.id): SpatialObject {
-  const cap = { capabilityType: item.capabilityType, payloadId: item.payloadId };
+  const detailRegions = item.detailRegions?.length ? item.detailRegions.map((r) => ({ ...r })) : undefined;
+  const paletteHexes = item.paletteHexes?.length ? [...item.paletteHexes] : undefined;
+  const cap = {
+    capabilityType: item.capabilityType,
+    payloadId: item.payloadId,
+    ...(detailRegions ? { detailRegions } : {}),
+    ...(paletteHexes ? { paletteHexes } : {}),
+  };
   let kind: SpatialObjectKind;
   let payload: SpatialObjectPayload;
   if (item.kind === 'folder') {
@@ -173,16 +183,46 @@ export function referenceItemToSpatialObject(item: ReferenceItem, actorId = HUMA
     payload = { kind: 'folder', targetFolderId: item.folderPortal?.targetFolderId ?? item.id, itemCount: item.folderPortal?.itemCount, summary: item.folderPortal?.summary };
   } else if (item.kind === 'image' || item.kind === 'typography') {
     kind = 'reference';
-    payload = { kind, legacyKind: item.kind, typography: item.typography ? { ...item.typography } : undefined, ...cap };
+    payload = {
+      kind,
+      legacyKind: item.kind,
+      typography: item.typography ? { ...item.typography } : undefined,
+      sourceVideoId: item.sourceVideoId,
+      sourceTimestampSec: item.sourceTimestampSec,
+      ...cap,
+    };
   } else if (item.kind === 'video') {
     kind = 'media';
-    payload = { kind, legacyKind: 'video', video: item.video ? { ...item.video } : undefined, sourceVideoId: item.sourceVideoId, sourceTimestampSec: item.sourceTimestampSec, ...cap };
+    payload = {
+      kind,
+      legacyKind: 'video',
+      video: item.video ? JSON.parse(JSON.stringify(item.video)) as VideoMeta : undefined,
+      sourceVideoId: item.sourceVideoId,
+      sourceTimestampSec: item.sourceTimestampSec,
+      ...cap,
+    };
   } else if (item.kind === 'website') {
     kind = 'web-preview';
-    payload = { kind, legacyKind: 'website', url: item.provenance.sourceUrl || '', sandboxMode: 'snapshot-only', ...cap };
+    payload = {
+      kind,
+      legacyKind: 'website',
+      url: item.provenance.sourceUrl || item.liveArtifact?.url || '',
+      sandboxMode: item.liveArtifact ? 'opaque-iframe' : 'snapshot-only',
+      liveArtifact: item.liveArtifact ? JSON.parse(JSON.stringify(item.liveArtifact)) as LiveArtifactMeta : undefined,
+      cadArtifact: item.cadArtifact ? JSON.parse(JSON.stringify(item.cadArtifact)) as CadArtifactMeta : undefined,
+      ...cap,
+    };
   } else {
     kind = 'document';
-    payload = { kind, legacyKind: item.kind === 'article' ? 'article' : 'note', article: item.article ? { ...item.article } : undefined, ...cap };
+    payload = {
+      kind,
+      legacyKind: item.kind === 'article' ? 'article' : 'note',
+      article: item.article ? { ...item.article } : undefined,
+      creativeDirection: item.creativeDirection ? JSON.parse(JSON.stringify(item.creativeDirection)) as CreativeDirectionSpec : undefined,
+      sketch: item.sketch ? JSON.parse(JSON.stringify(item.sketch)) as SketchMeta : undefined,
+      frame: item.frame ? { ...item.frame } : undefined,
+      ...cap,
+    };
   }
   return {
     id: item.id, workspaceId: item.workspaceId, folderId: item.folderId ?? rootFolderId(item.workspaceId), kind, title: item.title, subtitle: item.subtitle, note: item.note,
@@ -204,20 +244,40 @@ export function spatialObjectToReferenceItem(obj: SpatialObject): ReferenceItem 
           : p.kind === 'document' ? p.legacyKind
             : p.kind === 'web-preview' ? 'website' : 'note';
   const { actorId: _a, actorKind: _k, tainted: _t, ...provenance } = obj.provenance;
+  const detailRegions = 'detailRegions' in p && p.detailRegions?.length
+    ? p.detailRegions.map((r) => ({ ...r }))
+    : undefined;
   return {
     id: obj.id, workspaceId: obj.workspaceId, folderId: obj.folderId ?? rootFolderId(obj.workspaceId), kind: legacyKind, title: obj.title, subtitle: obj.subtitle, note: obj.note,
     tags: [...obj.tags], x: obj.bounds.x, y: obj.bounds.y, width: obj.bounds.width, height: obj.bounds.height,
     naturalWidth: obj.naturalWidth, naturalHeight: obj.naturalHeight, zIndex: obj.zIndex,
     assetId: obj.assetId, posterAssetId: obj.posterAssetId, thumbAssetId: obj.thumbAssetId,
     parentFrameId: obj.parentFrameId, fixtureSrc: obj.fixtureSrc,
-    sourceVideoId: p.kind === 'media' ? p.sourceVideoId : undefined,
-    sourceTimestampSec: p.kind === 'media' ? p.sourceTimestampSec : undefined,
+    sourceVideoId: p.kind === 'media' || p.kind === 'reference' ? p.sourceVideoId : undefined,
+    sourceTimestampSec: p.kind === 'media' || p.kind === 'reference' ? p.sourceTimestampSec : undefined,
     capabilityType: 'capabilityType' in p ? p.capabilityType : undefined,
     payloadId: 'payloadId' in p ? p.payloadId : undefined,
+    detailRegions,
+    paletteHexes: 'paletteHexes' in p && p.paletteHexes?.length ? [...p.paletteHexes] : undefined,
+    creativeDirection: p.kind === 'document' && p.creativeDirection
+      ? JSON.parse(JSON.stringify(p.creativeDirection)) as CreativeDirectionSpec
+      : undefined,
+    sketch: p.kind === 'document' && p.sketch
+      ? JSON.parse(JSON.stringify(p.sketch)) as SketchMeta
+      : undefined,
+    frame: p.kind === 'document' && p.frame
+      ? { ...p.frame }
+      : undefined,
+    liveArtifact: p.kind === 'web-preview' && p.liveArtifact
+      ? JSON.parse(JSON.stringify(p.liveArtifact)) as LiveArtifactMeta
+      : undefined,
+    cadArtifact: p.kind === 'web-preview' && p.cadArtifact
+      ? JSON.parse(JSON.stringify(p.cadArtifact)) as CadArtifactMeta
+      : undefined,
     provenance,
     typography: p.kind === 'reference' && p.typography ? { ...p.typography } : undefined,
     article: p.kind === 'document' && p.article ? { ...p.article } : undefined,
-    video: p.kind === 'media' && p.video ? { ...p.video } : undefined,
+    video: p.kind === 'media' && p.video ? JSON.parse(JSON.stringify(p.video)) as VideoMeta : undefined,
     folderPortal: p.kind === 'folder' ? { targetFolderId: p.targetFolderId, itemCount: p.itemCount, summary: p.summary } : undefined,
     revision: obj.revision, createdAt: obj.createdAt, updatedAt: obj.updatedAt, deletedAt: obj.deletedAt,
   };

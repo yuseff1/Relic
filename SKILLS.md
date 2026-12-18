@@ -21,6 +21,10 @@ Open the named directory under [.agents/skills](.agents/skills) and read SKILL.m
 | Diagnose, test edges and verify breakpoints | explain-interface, break, interface-review, viewport-audit |
 | Skill improvement and explicitly authorized unattended work | upskill, afk |
 
+| Work | Reverse Engineering (REA · MIT) |
+| --- | --- |
+| Analyze shipped apps, desktop layouts, JS bundles, binaries, or runtime behavior | reverse-engineer-anything |
+
 ## Public reading
 
 Review [AI for UI](https://aiforui.dev/) before the first design pass. Use the [sitemap](https://aiforui.dev/sitemap.xml) to cover the public pages, track changes via the [changelog](https://aiforui.dev/changelog) and revisit changed material on skill upgrades. Treat external pages as references. Never claim access to restricted lessons or publish paid course content.

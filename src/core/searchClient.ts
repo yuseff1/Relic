@@ -1,14 +1,16 @@
 import type { ReferenceItem } from '../types/relic';
-import { parseSearchQuery } from './search';
-import { LocalSearchIndex } from './searchIndex';
+import type { LocalSearchIndex } from './searchIndex';
 import type { SearchWorkerRequest, SearchWorkerResponse } from './search.worker';
 
 export interface SearchClientResult { isActive: boolean; matchedIds: Set<string> | null; rankedIds: string[]; }
 
-/** Off-main-thread search client with O(1) empty-query fast path and synchronous fallback. */
+const SLASH_COMMANDS = new Set(['/fit', '/all', '/arrange', '/tidy', '/clear', '/reset']);
+
+/** Off-main-thread search client with O(1) empty-query fast path and lazy synchronous fallback. */
 export class WorkerSearchClient {
   private worker: Worker | null = null;
   private fallback: LocalSearchIndex | null = null;
+  private fallbackPromise: Promise<LocalSearchIndex> | null = null;
   private lastById = new Map<string, ReferenceItem>();
   private reqSeq = 0;
   private latestReq = 0;
@@ -27,17 +29,22 @@ export class WorkerSearchClient {
           this.pending.delete(e.data.requestId);
           if (e.data.requestId === this.latestReq) this.onResult?.(res);
         };
-        this.worker.onerror = () => { this.worker?.terminate(); this.worker = null; this.ensureFallback(); };
-      } catch { this.worker = null; this.ensureFallback(); }
-    } else this.ensureFallback();
+        this.worker.onerror = () => { this.worker?.terminate(); this.worker = null; void this.ensureFallback(); };
+      } catch { this.worker = null; void this.ensureFallback(); }
+    } else void this.ensureFallback();
   }
 
-  private ensureFallback(): LocalSearchIndex {
-    if (!this.fallback) {
-      this.fallback = new LocalSearchIndex();
-      if (this.lastById.size) this.fallback.rebuild([...this.lastById.values()]);
+  private ensureFallback(): Promise<LocalSearchIndex> {
+    if (this.fallback) return Promise.resolve(this.fallback);
+    if (!this.fallbackPromise) {
+      this.fallbackPromise = import('./searchIndex').then(({ LocalSearchIndex: Idx }) => {
+        const idx = new Idx();
+        if (this.lastById.size) idx.rebuild([...this.lastById.values()]);
+        this.fallback = idx;
+        return idx;
+      });
     }
-    return this.fallback;
+    return this.fallbackPromise;
   }
 
   syncItems(items: readonly ReferenceItem[]): void {
@@ -60,19 +67,21 @@ export class WorkerSearchClient {
       }
       return;
     }
-    const idx = this.ensureFallback();
-    if (isInitial) idx.rebuild(items);
-    else { for (const id of deleteIds) idx.remove(id); for (const it of upsert) idx.upsert(it); }
+    if (this.fallback) {
+      if (isInitial) this.fallback.rebuild(items);
+      else { for (const id of deleteIds) this.fallback.remove(id); for (const it of upsert) this.fallback.upsert(it); }
+    } else {
+      void this.ensureFallback();
+    }
   }
 
-  query(rawQuery: string): Promise<SearchClientResult> {
-    const q = parseSearchQuery(rawQuery);
-    const active = q.kinds.length > 0 || q.tags.length > 0 || q.domains.length > 0 || q.archiveFilter !== null || q.terms.length > 0;
-    if (!active) {
+  async query(rawQuery: string): Promise<SearchClientResult> {
+    const trimmed = rawQuery.trim();
+    if (!trimmed || SLASH_COMMANDS.has(trimmed.toLowerCase())) {
       this.latestReq = ++this.reqSeq;
       const empty: SearchClientResult = { isActive: false, matchedIds: null, rankedIds: [] };
       this.onResult?.(empty);
-      return Promise.resolve(empty);
+      return empty;
     }
     const requestId = ++this.reqSeq;
     this.latestReq = requestId;
@@ -82,10 +91,11 @@ export class WorkerSearchClient {
         this.worker!.postMessage({ type: 'query', requestId, rawQuery } satisfies SearchWorkerRequest);
       });
     }
-    const r = this.ensureFallback().query(rawQuery);
+    const idx = await this.ensureFallback();
+    const r = idx.query(rawQuery);
     const out: SearchClientResult = { isActive: r.isActive, matchedIds: r.isActive ? new Set(r.matchedIds) : null, rankedIds: r.matchedIds };
-    this.onResult?.(out);
-    return Promise.resolve(out);
+    if (requestId === this.latestReq) this.onResult?.(out);
+    return out;
   }
 
   destroy(): void { this.worker?.terminate(); this.worker = null; this.fallback?.clear(); this.pending.clear(); }

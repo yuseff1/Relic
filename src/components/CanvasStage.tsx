@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Glass } from './RelicPrimitives';
-import type { CameraState, ReferenceItem } from '../types/relic';
-import { CanvasEngine } from '../canvas/CanvasEngine';
-import { extractFirstUrlFromUriList, extractImageUrlFromHtml } from '../core/capture';
+import type { CameraState, CanvasConnection, ReferenceItem } from '../types/relic';
+import {
+  CanvasEngine,
+  type CanvasContextMenuTarget,
+  type CanvasEngineCallbacks,
+  type CanvasTheme,
+} from '../canvas/CanvasEngine';
 
 export interface SelectionScreenRect {
   x: number;
@@ -12,8 +16,11 @@ export interface SelectionScreenRect {
 }
 
 interface CanvasStageProps {
+  theme: CanvasTheme;
   items: ReferenceItem[];
+  connections?: CanvasConnection[];
   selectedIds: string[];
+  selectedConnectionId?: string | null;
   searchMatchIds: Set<string> | null;
   cameraRef: React.MutableRefObject<CameraState>;
   engineRef: React.MutableRefObject<CanvasEngine | null>;
@@ -24,14 +31,24 @@ interface CanvasStageProps {
   onCameraChange: (cam: CameraState, settled: boolean) => void;
   onSelectionScreenRect: (rect: SelectionScreenRect | null) => void;
   onInteractionChange?: (kind: 'pan' | 'zoom' | 'drag' | null) => void;
+  onFrameTransform?: CanvasEngineCallbacks['onFrameTransform'];
+  onConnectItems?: (sourceId: string, targetId: string) => void;
+  onSelectConnection?: (connectionId: string | null) => void;
+  onEditConnectionLabel?: (connectionId: string, screenPos: { x: number; y: number }) => void;
+  onContextMenu?: (target: CanvasContextMenuTarget) => void;
   onDropFiles: (files: FileList, worldPos: { x: number; y: number }) => void;
   onDropUrl: (url: string, worldPos: { x: number; y: number }) => void;
   resolveAssetBlob: (assetId: string) => Promise<Blob | null>;
 }
 
+const EMPTY_CONNECTIONS: CanvasConnection[] = [];
+
 export function CanvasStage({
+  theme,
   items,
+  connections = EMPTY_CONNECTIONS,
   selectedIds,
+  selectedConnectionId = null,
   searchMatchIds,
   cameraRef,
   engineRef,
@@ -42,6 +59,11 @@ export function CanvasStage({
   onCameraChange,
   onSelectionScreenRect,
   onInteractionChange,
+  onFrameTransform,
+  onConnectItems,
+  onSelectConnection,
+  onEditConnectionLabel,
+  onContextMenu,
   onDropFiles,
   onDropUrl,
   resolveAssetBlob,
@@ -50,7 +72,6 @@ export function CanvasStage({
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepthRef = useRef(0);
 
-  // Store latest callbacks in refs so the imperative CanvasEngine mounts once cleanly
   const callbacksRef = useRef({
     onSelect,
     onInspect,
@@ -59,6 +80,11 @@ export function CanvasStage({
     onCameraChange,
     onSelectionScreenRect,
     onInteractionChange,
+    onFrameTransform,
+    onConnectItems,
+    onSelectConnection,
+    onEditConnectionLabel,
+    onContextMenu,
   });
   callbacksRef.current = {
     onSelect,
@@ -68,6 +94,11 @@ export function CanvasStage({
     onCameraChange,
     onSelectionScreenRect,
     onInteractionChange,
+    onFrameTransform,
+    onConnectItems,
+    onSelectConnection,
+    onEditConnectionLabel,
+    onContextMenu,
   };
 
   useEffect(() => {
@@ -87,11 +118,18 @@ export function CanvasStage({
         },
         onSelectionScreenRect: (rect) => callbacksRef.current.onSelectionScreenRect(rect),
         onInteractionChange: (kind) => callbacksRef.current.onInteractionChange?.(kind),
+        onFrameTransform: (cam, vw, vh, dragPositions, mode) =>
+          callbacksRef.current.onFrameTransform?.(cam, vw, vh, dragPositions, mode),
+        onConnectItems: (s, t) => callbacksRef.current.onConnectItems?.(s, t),
+        onSelectConnection: (id) => callbacksRef.current.onSelectConnection?.(id),
+        onEditConnectionLabel: (id, pos) => callbacksRef.current.onEditConnectionLabel?.(id, pos),
+        onContextMenu: (target) => callbacksRef.current.onContextMenu?.(target),
       },
       resolveAssetBlob,
     );
 
     engineRef.current = engine;
+    engine.setTheme(theme);
     engine.setCamera(cameraRef.current, false);
 
     return () => {
@@ -100,17 +138,12 @@ export function CanvasStage({
     };
   }, [cameraRef, engineRef, resolveAssetBlob]);
 
-  useEffect(() => {
-    engineRef.current?.setItems(items);
-  }, [items, engineRef]);
-
-  useEffect(() => {
-    engineRef.current?.setSelectedIds(selectedIds);
-  }, [selectedIds, engineRef]);
-
-  useEffect(() => {
-    engineRef.current?.setSearchMatchIds(searchMatchIds);
-  }, [searchMatchIds, engineRef]);
+  useEffect(() => { engineRef.current?.setTheme(theme); }, [theme, engineRef]);
+  useEffect(() => { engineRef.current?.setItems(items); }, [items, engineRef]);
+  useEffect(() => { engineRef.current?.setConnections(connections); }, [connections, engineRef]);
+  useEffect(() => { engineRef.current?.setSelectedIds(selectedIds); }, [selectedIds, engineRef]);
+  useEffect(() => { engineRef.current?.setSelectedConnectionId(selectedConnectionId); }, [selectedConnectionId, engineRef]);
+  useEffect(() => { engineRef.current?.setSearchMatchIds(searchMatchIds); }, [searchMatchIds, engineRef]);
 
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -126,9 +159,7 @@ export function CanvasStage({
   const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDragOver(false);
-    }
+    if (dragDepthRef.current === 0) setIsDragOver(false);
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -145,13 +176,17 @@ export function CanvasStage({
       return;
     }
 
-    const htmlImgUrl = extractImageUrlFromHtml(e.dataTransfer.getData('text/html'));
-    const uriListUrl = extractFirstUrlFromUriList(e.dataTransfer.getData('text/uri-list'));
+    const html = e.dataTransfer.getData('text/html');
+    const uriList = e.dataTransfer.getData('text/uri-list');
     const plainText = e.dataTransfer.getData('text/plain')?.trim() || '';
-    const droppedUrl = htmlImgUrl || uriListUrl || plainText;
-    if (droppedUrl) {
-      onDropUrl(droppedUrl, worldPos);
+    if (!html && !uriList) {
+      if (plainText) onDropUrl(plainText, worldPos);
+      return;
     }
+    void import('../core/capture').then(({ extractFirstUrlFromUriList, extractImageUrlFromHtml }) => {
+      const droppedUrl = extractImageUrlFromHtml(html) || extractFirstUrlFromUriList(uriList) || plainText;
+      if (droppedUrl) onDropUrl(droppedUrl, worldPos);
+    });
   };
 
   return (
@@ -179,13 +214,13 @@ export function CanvasStage({
           className="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-2xl border border-dashed"
           style={{
             borderColor: 'var(--relic-accent)',
-            backgroundColor: 'rgba(16, 16, 16, 0.68)',
+            backgroundColor: 'var(--relic-drop-backdrop)',
           }}
         >
           <Glass
             variant="regular"
             style={{ borderRadius: 9999 }}
-            className="px-5 py-2.5 text-[14px] font-medium text-[#EEEEEE]"
+            className="px-5 py-2.5 text-[14px] font-medium text-[var(--relic-text-primary)]"
           >
             Drop to save on canvas
           </Glass>

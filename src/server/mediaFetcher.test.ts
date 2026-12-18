@@ -76,13 +76,16 @@ test('detectSafeImageMime validates magic bytes and rejects scripted SVG payload
   assert.equal(detectSafeImageMime(htmlDisguisedAsPng, 'image/png'), null);
 });
 
-test('extractHtmlImageMeta parses OpenGraph title, description, and relative image URL', () => {
+test('extractHtmlImageMeta parses OpenGraph title, description, siteName, author, safe themeColor, and relative image URL', () => {
   const html = `
     <html>
       <head>
         <title>Fallback Title</title>
         <meta property="og:title" content="Swiss Poster &amp; Grid" />
         <meta property="og:description" content="Editorial study" />
+        <meta property="og:site_name" content="Design Archive" />
+        <meta name="author" content="Josef M." />
+        <meta name="theme-color" content="#c8b090" />
         <meta property="og:image" content="/media/poster-1962.jpg" />
       </head>
     </html>
@@ -90,7 +93,14 @@ test('extractHtmlImageMeta parses OpenGraph title, description, and relative ima
   const meta = extractHtmlImageMeta(html, 'https://archive.example.org/work/1962');
   assert.equal(meta.title, 'Swiss Poster & Grid');
   assert.equal(meta.description, 'Editorial study');
+  assert.equal(meta.siteName, 'Design Archive');
+  assert.equal(meta.author, 'Josef M.');
+  assert.equal(meta.themeColor, '#C8B090');
   assert.equal(meta.imageUrl, 'https://archive.example.org/media/poster-1962.jpg');
+
+  const unsafeColorHtml = `<html><head><meta name="theme-color" content="url(javascript:alert(1))" /></head></html>`;
+  const unsafeMeta = extractHtmlImageMeta(unsafeColorHtml, 'https://archive.example.org/unsafe');
+  assert.equal(unsafeMeta.themeColor, undefined);
 });
 
 test('clipboard and drag helpers extract image URLs from HTML and URI lists', () => {
@@ -211,4 +221,82 @@ test('INV-007: safeValidatedFetch blocks redirect hopping from public host to pr
     assert.equal(result.status, 400);
   }
 });
+
+test('validateCaptureUrl classifies pin.it and regional Pinterest pin links as Pinterest image references', () => {
+  const shortPin = validateCaptureUrl('https://pin.it/1GGPa33Ux');
+  assert.equal(shortPin.ok, true);
+  if (shortPin.ok) {
+    assert.equal(shortPin.platform, 'Pinterest');
+    assert.equal(shortPin.inferredKind, 'image');
+    assert.equal(shortPin.pathTitle, 'Pinterest pin');
+  }
+
+  const regionalPin = validateCaptureUrl('https://es.pinterest.com/pin/810085051762551045/');
+  assert.equal(regionalPin.ok, true);
+  if (regionalPin.ok) {
+    assert.equal(regionalPin.platform, 'Pinterest');
+    assert.equal(regionalPin.inferredKind, 'image');
+  }
+});
+
+test('fetchSafeRemoteMedia extracts og:image from HTML pages larger than MAX_HTML_BYTES (e.g. Pinterest)', async () => {
+  const { fetchSafeRemoteMedia, MAX_HTML_BYTES } = await import('./mediaFetcher.ts');
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const bigHtml =
+    `<!doctype html><html><head>` +
+    `<meta property="og:title" content="Ghost Icon Study" />` +
+    `<meta property="og:image" content="https://i.pinimg.com/736x/96/f4/f5/example.png" />` +
+    `</head><body>${'x'.repeat(MAX_HTML_BYTES + 140_000)}</body></html>`;
+
+  const fakeHttpsRequest = ((
+    options: { hostname?: string; headers?: Record<string, string> },
+    callback?: (res: IncomingMessage) => void,
+  ) => {
+    const req = new EventEmitter() as ClientRequest;
+    req.setTimeout = (() => req) as unknown as ClientRequest['setTimeout'];
+    req.destroy = (() => req) as unknown as ClientRequest['destroy'];
+    req.end = (() => {
+      const res = new EventEmitter() as IncomingMessage;
+      res.statusCode = 200;
+      const isImg = options.hostname === 'i.pinimg.com';
+      res.headers = { 'content-type': isImg ? 'image/png' : 'text/html; charset=utf-8' };
+      res.resume = () => res;
+      res.destroy = () => {
+        queueMicrotask(() => res.emit('close'));
+        return res;
+      };
+      callback?.(res);
+      setTimeout(() => {
+        if (isImg) {
+          res.emit('data', pngHeader);
+          res.emit('end');
+        } else {
+          const buf = Buffer.from(bigHtml, 'utf8');
+          for (let off = 0; off < buf.length; off += 65536) {
+            res.emit('data', buf.subarray(off, off + 65536));
+          }
+          res.emit('end');
+        }
+      }, 0);
+      return req;
+    }) as unknown as ClientRequest['end'];
+    return req;
+  }) as unknown as typeof import('node:https').request;
+
+  const result = await fetchSafeRemoteMedia('https://es.pinterest.com/pin/810085051762551045/', {
+    lookup: async () => [{ address: '151.101.1.140', family: 4 }],
+    httpsRequest: fakeHttpsRequest,
+  });
+
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.resolution, 'webpage-preview');
+    if (result.resolution === 'webpage-preview') {
+      assert.equal(result.title, 'Ghost Icon Study');
+      assert.equal(result.mimeType, 'image/png');
+      assert.equal(result.imageUrl, 'https://i.pinimg.com/736x/96/f4/f5/example.png');
+    }
+  }
+});
+
 

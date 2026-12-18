@@ -24,7 +24,7 @@ export function ToastRegion({ toast, onDismiss }: ToastRegionProps) {
           tint={toast.tone === 'error' ? '#FF6467' : undefined}
           data-testid="relic-toast"
           style={{ borderRadius: 9999 }}
-          className="relic-enter pointer-events-auto flex max-w-[min(440px,calc(100vw-24px))] items-center gap-2.5 ps-4 pe-2 py-1.5 text-[13px] text-[#EEEEEE]"
+          className="relic-enter pointer-events-auto flex max-w-[min(440px,calc(100vw-24px))] items-center gap-2.5 ps-4 pe-2 py-1.5 text-[13px] text-[var(--relic-text-primary)]"
         >
           {toast.tone === 'error' && (
             <WarningIcon size={15} style={{ color: 'var(--relic-error)' }} />
@@ -55,3 +55,6 @@ export function ToastRegion({ toast, onDismiss }: ToastRegionProps) {
     </div>
   );
 }
+
+export default ToastRegion;
+

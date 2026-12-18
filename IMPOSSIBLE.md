@@ -54,3 +54,19 @@ The desktop comparison harness still lacks its visible WebView2 and Electron wor
 - **Context:** f01f75e plus local changes. See docs/foundation/ATLAS_WINDOWS.md and src/atlas/model.ts.
 - **Failing check:** Independent ballot v1 scored 18/30 against 14/30 Color. The website anchor scored 2/6. All 10,626 five-point weight mixes on these five distances peaked at 21/30 in-sample. An exact ranking search found a symmetric upper limit of 27/30 on this ballot. The descriptors are the likely bottleneck. A 53 ms slowest persistent lookup occurred despite 30.6 ms pooled p95. Screen presentation under 50 ms has not been verified.
 - **Next time, try:** Test line alignment and multiscale layout blocks against this development set, freeze weights, then require a fresh blind ballot on unseen references. Measure click to first presented tree independently of worker latency. Keep the existing flag off by default.
+
+## [2026-12-15] Trust Hardening & Local-First Creative Direction · Linux Container Update
+
+- **Status:** PARTIAL (Browser/Node verified; Windows native + blind human evaluation OPEN)
+- **Verified in Linux container (Node `v22.23.5`, headless Chromium):**
+  - Production entry chunk reduced to `418,186 bytes` (`dist/assets/index-DA6LqNDW.js <= 420,000 B` gate) via lazy loading `captureAsyncOps.ts`, `creativeOps.ts`, `directionRenderer.ts`, `CreativeDirectionInspector.tsx`, and `importDirectory.ts`.
+  - Bounded runtime idempotency caches (`<= 2,000` entries) in `indexedDbBridge.ts` and `storagePort.ts`.
+  - NDJSON v2 backup trailing `manifest` (counts + SHA-256 digest) + atomic single-transaction `restoreBrowserLibrary` verified against mid-stream truncation and corruption (`trust.test.ts`).
+  - Context assembly verified `O(|selected| + |confirmedRules|)` from `100` to `100,000` library items (`creativeWorkflow.test.ts`); 10,000-operation interleaved agent/runtime/cancellation/undo fuzzing passed (`aiHarness.test.ts`).
+  - Full automated suite `81 / 81` passing; headless SQLite agent workflow passing (`integrityOk: true`); live headless Chromium walkthrough + IndexedDB reload verified with `0` console/page errors and `0` unauthorized outbound network requests.
+- **Still OPEN (requires Windows PC / human studio evaluation — see `LOCAL_HANDOFF.md`):**
+  - Native Rust/Tauri v2 build, WebView2 visible cold/warm launch & memory (`250/100 ms`, `100 MB` idle), and RTX 5060 `120 Hz` GPU frame pacing.
+  - OS-level process/filesystem/network isolation (`exec.shell` remains hard-blocked with `ISOLATION_UNAVAILABLE`).
+  - Atlas remains experimental and off by default (`18/30` vs `24/30` target).
+  - Pre-registered 30-comparison blind human evaluation of Relic Creative Direction output vs. generic prompt baseline (`docs/foundation/CREATIVE_EVAL_PROTOCOL.md`).
+

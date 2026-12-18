@@ -1,4 +1,4 @@
-import type { CameraState, ReferenceItem, SnapGuide, WorldRect } from '../types/relic';
+import type { CameraState, CanvasConnection, ReferenceItem, SnapGuide, WorldRect } from '../types/relic';
 import {
   DEFAULT_CAMERA,
   computeFitCamera,
@@ -8,8 +8,6 @@ import {
   zoomAtPoint,
 } from '../core/camera';
 import { SpatialIndex, computeSnapGuides } from '../core/spatialIndex';
-import { renderSyntheticVideoFrame } from '../core/videoSynthesizer';
-import { formatTimecode } from '../core/capture';
 import {
   notifyGlassBackdropChanged,
   registerGlassBackdropCanvas,
@@ -26,6 +24,15 @@ import {
   type DecodedBitmapEntry,
 } from './ThumbnailCache';
 
+export interface CanvasContextMenuTarget {
+  clientX: number;
+  clientY: number;
+  worldPos: { x: number; y: number };
+  kind: 'canvas' | 'item' | 'selection' | 'connection';
+  itemId?: string;
+  connectionId?: string;
+}
+
 export interface CanvasEngineCallbacks {
   drawRelations?: (g: CanvasRenderingContext2D, cam: CameraState, width: number, height: number) => void;
   onSelect: (ids: string[]) => void;
@@ -36,36 +43,74 @@ export interface CanvasEngineCallbacks {
   onSelectionScreenRect: (rect: { x: number; y: number; width: number; height: number } | null) => void;
   onHoverChange?: (id: string | null) => void;
   onInteractionChange?: (kind: 'pan' | 'zoom' | 'drag' | null) => void;
+  onFrameTransform?: (
+    cam: CameraState,
+    vw: number,
+    vh: number,
+    dragPositions: ReadonlyMap<string, { x: number; y: number }>,
+    mode: 'idle' | 'pan' | 'drag' | 'marquee',
+  ) => void;
+  onConnectItems?: (sourceId: string, targetId: string) => void;
+  onSelectConnection?: (connectionId: string | null) => void;
+  onEditConnectionLabel?: (connectionId: string, screenPos: { x: number; y: number }) => void;
+  onContextMenu?: (target: CanvasContextMenuTarget) => void;
 }
 
 const MAX_CONCURRENT_DECODES = 8;
-const BACKDROP_THROTTLE_MS = 66; // ~15Hz while moving (UI-06)
-const BACKDROP_SETTLE_MS = 110;
 
-const PALETTE = {
-  bg: '#101010',
-  placeholder: '#151515',
-  surfaceArticle: '#151515',
-  surfaceType: '#171717',
-  surfaceNote: '#191919',
-  surfaceWeb: '#151515',
-  textPrimary: '#F2F2F2',
-  textSecondary: '#A8A8A8',
-  textMuted: '#8C8C8C',
-  accent: '#F2F2F2',
-  imageOutline: 'rgba(255, 255, 255, 0.10)',
-  hoverOutline: 'rgba(255, 255, 255, 0.38)',
-  darkUnderlay: 'rgba(16, 16, 16, 0.94)',
-  shadowColor: 'rgba(0, 0, 0, 0.58)',
+export type CanvasTheme = 'light' | 'dark';
+
+const makePalette = (d: boolean) => {
+  const w = (a: number) => (d ? `rgba(255,255,255,${a})` : `rgba(23,23,23,${a})`);
+  return {
+    bg: d ? '#101010' : '#FCFCFC',
+    placeholder: d ? '#171717' : '#F4F4F3',
+    surfaceArticle: d ? '#181818' : '#FFFFFF',
+    surfaceType: d ? '#181818' : '#FFFFFF',
+    surfaceNote: d ? '#1A1A1A' : '#FFFFFF',
+    surfaceWeb: d ? '#181818' : '#FFFFFF',
+    surfaceWebBar: d ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.022)',
+    surfaceFooter: d ? '#171717' : '#FAFAFA',
+    surfaceFooterBorder: d ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)',
+    textPrimary: d ? '#F2F2F2' : '#171717',
+    textSecondary: d ? '#A8A8A8' : '#5C5C5C',
+    textMuted: d ? '#8C8C8C' : '#737373',
+    accent: d ? '#F2F2F2' : '#171717',
+    imageOutline: d ? 'rgba(255,255,255,0.11)' : 'rgba(0,0,0,0.08)',
+    topSheen: d ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.85)',
+    hoverOutline: w(0.32),
+    selectionUnderlay: d ? 'rgba(16,16,16,0.94)' : 'rgba(255,255,255,0.96)',
+    shadowColor: d ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.11)',
+    relationLit: w(0.47),
+    relationRest: w(0.11),
+    provenanceThread: w(0.33),
+    snapGuide: w(0.58),
+    marqueeFill: w(0.07),
+    detailBracket: w(0.70),
+    folderSelectedBg: d ? '#494949' : '#171717',
+    folderSelectedText: d ? '#F2F2F2' : '#FFFFFF',
+    captionBg: d ? 'rgba(18,18,18,0.92)' : 'rgba(23,23,23,0.92)',
+    captionText: d ? '#F2F2F2' : '#FFFFFF',
+  };
 };
 
+const DARK_PALETTE = makePalette(true);
+const LIGHT_PALETTE = makePalette(false);
+
 export class CanvasEngine {
+  private theme: CanvasTheme = 'light';
+  private get palette() {
+    return this.theme === 'dark' ? DARK_PALETTE : LIGHT_PALETTE;
+  }
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly callbacks: CanvasEngineCallbacks;
   private readonly spatial = new SpatialIndex();
 
   private items: ReferenceItem[] = [];
+  private connections: CanvasConnection[] = [];
+  private mcpRenderMod: typeof import('./mcpCanvasRender') | null = null;
+  private mcpRenderLoading = false;
   private itemById = new Map<string, ReferenceItem>();
   private selectedIds = new Set<string>();
   private matchedIds: Set<string> | null = null; // null = no active search filter
@@ -82,9 +127,7 @@ export class CanvasEngine {
   private rafId = 0;
   private lastTime = 0;
   private lastReportedZoom = -1;
-  private lastBackdropNotifyMs = 0;
-  private backdropSettleTimer: number | null = null;
-  private lastOccupiedRects: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+  private forceBackdropNotify = false;
 
   // Asset resolution & byte-budgeted mipmap cache (INV-011)
   private assetUrlCache = new Map<string, string>();
@@ -96,15 +139,11 @@ export class CanvasEngine {
   private resolveAssetBlob?: (assetId: string) => Promise<Blob | null>;
   private pendingAssetFetches = new Set<string>();
 
-  // Offscreen synthetic video preview canvases (reused per video id to avoid per-frame allocations)
-  private syntheticPreviewCache = new Map<string, { canvas: HTMLCanvasElement; sec: number }>();
-
-  // Pre-baked 9-slice soft shadow bitmap (zero per-frame shadowBlur)
-  private shadowImg: HTMLCanvasElement | null = null;
-  private readonly shadowBleed = 20;
-
   // Pointer & gesture state
   private hoverId: string | null = null;
+  private hoverPort: { itemId: string; side: 'left' | 'right' | 'top' | 'bottom' } | null = null;
+  private hoverConnectionId: string | null = null;
+  private selectedConnectionId: string | null = null;
   private hoverScrubSec: number | null = null;
   private spacePressed = false;
   private activePointers = new Map<number, [number, number]>();
@@ -118,12 +157,22 @@ export class CanvasEngine {
     wy: number;
     camStart: CameraState;
     hitItem: ReferenceItem | null;
+    hitConnectionId: string | null;
     shiftKey: boolean;
+    ctrlKey: boolean;
+    preMarqueeSelected: Set<string>;
     button: number;
     time: number;
   } | null = null;
 
-  private mode: 'idle' | 'pan' | 'drag' | 'marquee' = 'idle';
+  private mode: 'idle' | 'pan' | 'drag' | 'marquee' | 'connect' = 'idle';
+  private connectDraft: {
+    sourceId: string;
+    sourceSide: 'left' | 'right' | 'top' | 'bottom' | null;
+    cursorWorld: { x: number; y: number };
+    targetId: string | null;
+    clickMode?: boolean;
+  } | null = null;
   private dragStartPositions = new Map<string, { x: number; y: number }>();
   private dragCurrentPositions = new Map<string, { x: number; y: number }>();
   private snapGuides: SnapGuide[] = [];
@@ -132,6 +181,7 @@ export class CanvasEngine {
   private lastClick: { id: string; time: number } | null = null;
   private resizeObserver: ResizeObserver;
   private reducedMotionQuery: MediaQueryList;
+  private unsubscribeCadPosters: (() => void) | null = null;
   private destroyed = false;
 
   constructor(
@@ -163,6 +213,7 @@ export class CanvasEngine {
     canvas.addEventListener('pointercancel', this.handlePointerUp);
     canvas.addEventListener('pointerleave', this.handlePointerLeave);
     canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    canvas.addEventListener('contextmenu', this.handleContextMenu);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
 
@@ -171,12 +222,10 @@ export class CanvasEngine {
 
   destroy(): void {
     this.destroyed = true;
+    this.unsubscribeCadPosters?.();
+    this.unsubscribeCadPosters = null;
     registerGlassBackdropCanvas(null);
     if (this.rafId) cancelAnimationFrame(this.rafId);
-    if (this.backdropSettleTimer !== null) {
-      window.clearTimeout(this.backdropSettleTimer);
-      this.backdropSettleTimer = null;
-    }
     this.resizeObserver.disconnect();
     this.reducedMotionQuery.removeEventListener('change', this.handleMotionChange);
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
@@ -185,6 +234,7 @@ export class CanvasEngine {
     this.canvas.removeEventListener('pointercancel', this.handlePointerUp);
     this.canvas.removeEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.removeEventListener('wheel', this.handleWheel);
+    this.canvas.removeEventListener('contextmenu', this.handleContextMenu);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
 
@@ -250,14 +300,84 @@ export class CanvasEngine {
     // Incremental O(K log N) R-tree sync (INV-011)
     this.spatial.sync(items);
     this.projectDrops();
+    if (items.length > 0) this.ensureMcpRenderLoaded();
     this.emitSelectionBounds();
+    this.markDirty();
+  }
+
+  setTheme(theme: CanvasTheme): void {
+    if (this.theme === theme) return;
+    this.theme = theme;
+    this.forceBackdropNotify = true;
     this.markDirty();
   }
 
   setSelectedIds(ids: readonly string[]): void {
     this.selectedIds = new Set(ids);
+    if (ids.length > 0 && this.selectedConnectionId) {
+      this.selectedConnectionId = null;
+    }
     this.emitSelectionBounds();
     this.markDirty();
+  }
+
+  setConnections(connections: readonly CanvasConnection[]): void {
+    this.connections = [...connections];
+    if (this.selectedConnectionId && !this.connections.some((c) => c.id === this.selectedConnectionId)) {
+      this.selectedConnectionId = null;
+    }
+    this.markDirty();
+  }
+
+  setSelectedConnectionId(id: string | null): void {
+    if (this.selectedConnectionId === id) return;
+    this.selectedConnectionId = id;
+    this.markDirty();
+  }
+
+  startConnectFrom(itemId: string): void {
+    const it = this.itemById.get(itemId);
+    if (!it) return;
+    this.ensureMcpRenderLoaded();
+    const pos = this.getEffectivePosition(it);
+    this.connectDraft = {
+      sourceId: itemId,
+      sourceSide: null,
+      cursorWorld: { x: pos.x + it.width + 60, y: pos.y + it.height / 2 },
+      targetId: null,
+      clickMode: true,
+    };
+    this.canvas.style.cursor = 'crosshair';
+    this.markDirty();
+  }
+
+  cancelConnectMode(): boolean {
+    if (!this.connectDraft && this.mode !== 'connect') return false;
+    this.connectDraft = null;
+    if (this.mode === 'connect') {
+      this.mode = 'idle';
+      this.pointerDown = null;
+    }
+    this.updateIdleCursor();
+    this.markDirty();
+    return true;
+  }
+
+  getConnectionMidpoint(connectionId: string): { x: number; y: number } | null {
+    const mod = this.mcpRenderMod;
+    const conn = this.connections.find((c) => c.id === connectionId);
+    if (!mod || !conn) return null;
+    const pt = mod.getConnectionMidpointScreen(
+      conn,
+      this.itemById,
+      (it) => this.getEffectivePosition(it),
+      this.cam,
+      this.vw,
+      this.vh,
+    );
+    if (!pt) return null;
+    const r = this.canvas.getBoundingClientRect();
+    return { x: Math.round(r.left + pt.x), y: Math.round(r.top + pt.y) };
   }
 
   setSearchMatchIds(ids: Set<string> | null): void {
@@ -337,6 +457,10 @@ export class CanvasEngine {
     this.setCamera(fit, animate);
   }
 
+  requestRedraw(): void {
+    this.markDirty();
+  }
+
   cancelActiveDrag(): boolean {
     if (this.mode !== 'drag') return false;
     this.dragCurrentPositions.clear();
@@ -381,9 +505,15 @@ export class CanvasEngine {
       this.spacePressed = true;
       if (this.mode === 'idle') this.canvas.style.cursor = 'grab';
     }
-    if (e.key === 'Escape' && this.mode === 'drag') {
-      e.preventDefault();
-      this.cancelActiveDrag();
+    if (e.key === 'Escape') {
+      if (this.cancelConnectMode()) {
+        e.preventDefault();
+        return;
+      }
+      if (this.mode === 'drag') {
+        e.preventDefault();
+        this.cancelActiveDrag();
+      }
     }
   };
 
@@ -394,10 +524,116 @@ export class CanvasEngine {
     }
   };
 
-  private localCoords(e: PointerEvent | WheelEvent): [number, number] {
+  private localCoords(e: MouseEvent | PointerEvent | WheelEvent): [number, number] {
     const r = this.canvas.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
   }
+
+  private findPortAt(wx: number, wy: number): { itemId: string; side: 'left' | 'right' | 'top' | 'bottom' } | null {
+    const mod = this.mcpRenderMod;
+    if (!mod || this.cam.z < 0.32 || this.callbacks.drawRelations) return null;
+    const candidates: string[] = [];
+    if (this.hoverPort) candidates.push(this.hoverPort.itemId);
+    if (this.hoverId && !candidates.includes(this.hoverId)) candidates.push(this.hoverId);
+    if (this.selectedIds.size === 1) {
+      const only = this.selectedIds.values().next().value;
+      if (only && !candidates.includes(only)) candidates.push(only);
+    }
+    const radius = 12 / this.cam.z;
+    for (const id of candidates) {
+      const it = this.itemById.get(id);
+      if (!it) continue;
+      const pos = this.getEffectivePosition(it);
+      const hit = mod.hitTestItemPort(wx, wy, id, { x: pos.x, y: pos.y, width: it.width, height: it.height }, radius);
+      if (hit) return { itemId: hit.itemId, side: hit.side };
+    }
+    return null;
+  }
+
+  private hitTestConnectionAt(wx: number, wy: number): CanvasConnection | null {
+    const mod = this.mcpRenderMod;
+    if (!mod || this.connections.length === 0) return null;
+    return mod.hitTestConnection(
+      wx,
+      wy,
+      this.connections,
+      this.itemById,
+      (it) => this.getEffectivePosition(it),
+      9 / this.cam.z,
+    );
+  }
+
+  private handleContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    if (!this.callbacks.onContextMenu) return;
+    if (this.connectDraft?.clickMode) this.cancelConnectMode();
+    if (this.hoverId !== null || this.hoverPort !== null) {
+      this.hoverId = null;
+      this.hoverPort = null;
+      this.callbacks.onHoverChange?.(null);
+      this.markDirty();
+    }
+    const [sx, sy] = this.localCoords(e);
+    const [wx, wy] = screenToWorld(sx, sy, this.cam, this.vw, this.vh);
+    const hitItem = this.spatial.queryPoint(wx, wy, 4 / this.cam.z);
+    if (hitItem) {
+      if (this.selectedIds.has(hitItem.id) && this.selectedIds.size >= 2) {
+        this.callbacks.onContextMenu({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          worldPos: { x: Math.round(wx), y: Math.round(wy) },
+          kind: 'selection',
+          itemId: hitItem.id,
+        });
+        return;
+      }
+      if (!this.selectedIds.has(hitItem.id) || this.selectedIds.size !== 1) {
+        this.selectedIds = new Set([hitItem.id]);
+        this.callbacks.onSelect([hitItem.id]);
+      }
+      if (this.selectedConnectionId) {
+        this.selectedConnectionId = null;
+        this.callbacks.onSelectConnection?.(null);
+      }
+      this.emitSelectionBounds();
+      this.markDirty();
+      this.callbacks.onContextMenu({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        worldPos: { x: Math.round(wx), y: Math.round(wy) },
+        kind: 'item',
+        itemId: hitItem.id,
+      });
+      return;
+    }
+
+    const hitConn = this.hitTestConnectionAt(wx, wy);
+    if (hitConn) {
+      if (this.selectedIds.size > 0) {
+        this.selectedIds.clear();
+        this.callbacks.onSelect([]);
+      }
+      this.selectedConnectionId = hitConn.id;
+      this.callbacks.onSelectConnection?.(hitConn.id);
+      this.emitSelectionBounds();
+      this.markDirty();
+      this.callbacks.onContextMenu({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        worldPos: { x: Math.round(wx), y: Math.round(wy) },
+        kind: 'connection',
+        connectionId: hitConn.id,
+      });
+      return;
+    }
+
+    this.callbacks.onContextMenu({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      worldPos: { x: Math.round(wx), y: Math.round(wy) },
+      kind: 'canvas',
+    });
+  };
 
   private handlePointerDown = (e: PointerEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
@@ -417,9 +653,55 @@ export class CanvasEngine {
     }
 
     const [wx, wy] = screenToWorld(sx, sy, this.cam, this.vw, this.vh);
-    const hitItem = this.spacePressed || e.button === 1 ? null : this.spatial.queryPoint(wx, wy, 4 / this.cam.z);
-
     this.aim = null; // Immediately interrupt any camera animation on direct touch
+
+    // Click-to-link completion (started from right-click menu or `L` key)
+    if (this.connectDraft?.clickMode && e.button === 0) {
+      const target = this.spatial.queryPoint(wx, wy, 8 / this.cam.z);
+      const srcId = this.connectDraft.sourceId;
+      this.connectDraft = null;
+      if (target && target.id !== srcId) {
+        this.callbacks.onConnectItems?.(srcId, target.id);
+      }
+      this.updateIdleCursor();
+      this.markDirty();
+      return;
+    }
+
+    // Drag-to-connect from an edge port
+    const portHit = !this.spacePressed && e.button === 0 ? this.findPortAt(wx, wy) : null;
+    if (portHit) {
+      this.mode = 'connect';
+      this.connectDraft = {
+        sourceId: portHit.itemId,
+        sourceSide: portHit.side,
+        cursorWorld: { x: wx, y: wy },
+        targetId: null,
+      };
+      this.pointerDown = {
+        pointerId: e.pointerId,
+        sx,
+        sy,
+        wx,
+        wy,
+        camStart: { ...this.cam },
+        hitItem: null,
+        hitConnectionId: null,
+        shiftKey: e.shiftKey,
+        ctrlKey: e.ctrlKey || e.metaKey,
+        preMarqueeSelected: new Set(this.selectedIds),
+        button: e.button,
+        time: performance.now(),
+      };
+      this.canvas.style.cursor = 'crosshair';
+      this.markDirty();
+      return;
+    }
+
+    const hitItem = this.spacePressed || e.button === 1 ? null : this.spatial.queryPoint(wx, wy, 4 / this.cam.z);
+    const hitConn = !hitItem && !this.spacePressed && e.button === 0 ? this.hitTestConnectionAt(wx, wy) : null;
+    const toggleMod = e.shiftKey || e.ctrlKey || e.metaKey;
+
     this.pointerDown = {
       pointerId: e.pointerId,
       sx,
@@ -428,14 +710,21 @@ export class CanvasEngine {
       wy,
       camStart: { ...this.cam },
       hitItem,
+      hitConnectionId: hitConn?.id ?? null,
       shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey || e.metaKey,
+      preMarqueeSelected: new Set(this.selectedIds),
       button: e.button,
       time: performance.now(),
     };
 
     // Immediate selection feedback on pointer-down (Apple Design §1: kill latency)
     if (hitItem && !this.spacePressed && e.button === 0) {
-      if (e.shiftKey) {
+      if (this.selectedConnectionId) {
+        this.selectedConnectionId = null;
+        this.callbacks.onSelectConnection?.(null);
+      }
+      if (toggleMod) {
         const next = new Set(this.selectedIds);
         if (next.has(hitItem.id)) next.delete(hitItem.id);
         else next.add(hitItem.id);
@@ -445,6 +734,15 @@ export class CanvasEngine {
         this.selectedIds = new Set([hitItem.id]);
         this.callbacks.onSelect([hitItem.id]);
       }
+      this.emitSelectionBounds();
+      this.markDirty();
+    } else if (hitConn && !this.spacePressed && e.button === 0) {
+      if (this.selectedIds.size > 0) {
+        this.selectedIds.clear();
+        this.callbacks.onSelect([]);
+      }
+      this.selectedConnectionId = hitConn.id;
+      this.callbacks.onSelectConnection?.(hitConn.id);
       this.emitSelectionBounds();
       this.markDirty();
     }
@@ -470,6 +768,15 @@ export class CanvasEngine {
     }
 
     if (this.pointerDown && this.pointerDown.pointerId === e.pointerId) {
+      if (this.mode === 'connect' && this.connectDraft) {
+        const [wx, wy] = screenToWorld(sx, sy, this.cam, this.vw, this.vh);
+        this.connectDraft.cursorWorld = { x: wx, y: wy };
+        const target = this.spatial.queryPoint(wx, wy, 10 / this.cam.z);
+        this.connectDraft.targetId = target && target.id !== this.connectDraft.sourceId ? target.id : null;
+        this.markDirty();
+        return;
+      }
+
       const distPx = Math.hypot(sx - this.pointerDown.sx, sy - this.pointerDown.sy);
 
       if (this.mode === 'idle' && distPx > 4) {
@@ -480,13 +787,23 @@ export class CanvasEngine {
           this.dragCurrentPositions.clear();
           for (const id of this.selectedIds) {
             const it = this.itemById.get(id);
-            if (it) {
-              this.dragStartPositions.set(id, { x: it.x, y: it.y });
-              this.dragCurrentPositions.set(id, { x: it.x, y: it.y });
+            if (!it) continue;
+            this.dragStartPositions.set(id, { x: it.x, y: it.y });
+            this.dragCurrentPositions.set(id, { x: it.x, y: it.y });
+            if (it.frame) {
+              for (const child of this.items) {
+                if (child.id === it.id || child.frame || this.dragStartPositions.has(child.id)) continue;
+                const cx = child.x + child.width / 2;
+                const cy = child.y + child.height / 2;
+                if (child.parentFrameId === it.id || (cx >= it.x && cx <= it.x + it.width && cy >= it.y && cy <= it.y + it.height)) {
+                  this.dragStartPositions.set(child.id, { x: child.x, y: child.y });
+                  this.dragCurrentPositions.set(child.id, { x: child.x, y: child.y });
+                }
+              }
             }
           }
           this.canvas.style.cursor = 'grabbing';
-        } else if (this.pointerDown.shiftKey && !this.spacePressed && this.pointerDown.button === 0) {
+        } else if ((this.pointerDown.shiftKey || this.pointerDown.ctrlKey) && !this.spacePressed && this.pointerDown.button === 0) {
           this.mode = 'marquee';
           this.marqueeRect = { x0: this.pointerDown.sx, y0: this.pointerDown.sy, x1: sx, y1: sy };
           this.canvas.style.cursor = 'crosshair';
@@ -516,7 +833,7 @@ export class CanvasEngine {
           const groupRect = this.getDragBounds(dx, dy);
           if (groupRect) {
             const visible = this.getVisibleItems(120);
-            const snap = computeSnapGuides(groupRect, this.selectedIds, visible, 8 / this.cam.z);
+            const snap = computeSnapGuides(groupRect, new Set(this.dragStartPositions.keys()), visible, 8 / this.cam.z);
             dx += snap.dx;
             dy += snap.dy;
             this.snapGuides = snap.guides;
@@ -554,18 +871,31 @@ export class CanvasEngine {
           this.vh,
         );
         const hits = this.spatial.queryRect(wx0, wy0, wx1, wy1);
-        this.selectedIds = new Set(hits.map((h) => h.id));
-        this.callbacks.onSelect([...this.selectedIds]);
+        const next = this.pointerDown.shiftKey ? new Set(this.pointerDown.preMarqueeSelected) : new Set<string>();
+        for (const h of hits) next.add(h.id);
+        this.selectedIds = next;
+        this.callbacks.onSelect([...next]);
         this.markDirty();
         return;
       }
       return;
     }
 
-    // Idle hover hit-test + video hover-scrub
+    // Idle hover hit-test + click-to-link rubber band + port/line hover + video hover-scrub
     const [wx, wy] = screenToWorld(sx, sy, this.cam, this.vw, this.vh);
-    const hit = this.spatial.queryPoint(wx, wy, 2 / this.cam.z);
+    if (this.connectDraft?.clickMode) {
+      this.connectDraft.cursorWorld = { x: wx, y: wy };
+      const target = this.spatial.queryPoint(wx, wy, 10 / this.cam.z);
+      this.connectDraft.targetId = target && target.id !== this.connectDraft.sourceId ? target.id : null;
+      this.canvas.style.cursor = 'crosshair';
+      this.markDirty();
+      return;
+    }
+
+    const nextPort = !this.spacePressed ? this.findPortAt(wx, wy) : null;
+    const hit = nextPort ? this.itemById.get(nextPort.itemId) ?? null : this.spatial.queryPoint(wx, wy, 2 / this.cam.z);
     const nextHoverId = hit?.id ?? null;
+    const nextHoverConn = !hit && !nextPort ? this.hitTestConnectionAt(wx, wy)?.id ?? null : null;
 
     let scrubChanged = false;
     if (hit && hit.kind === 'video' && hit.video) {
@@ -580,8 +910,17 @@ export class CanvasEngine {
       scrubChanged = true;
     }
 
-    if (nextHoverId !== this.hoverId || scrubChanged) {
+    const portChanged =
+      nextPort?.itemId !== this.hoverPort?.itemId || nextPort?.side !== this.hoverPort?.side;
+    if (
+      nextHoverId !== this.hoverId ||
+      portChanged ||
+      nextHoverConn !== this.hoverConnectionId ||
+      scrubChanged
+    ) {
       this.hoverId = nextHoverId;
+      this.hoverPort = nextPort;
+      this.hoverConnectionId = nextHoverConn;
       this.callbacks.onHoverChange?.(nextHoverId);
       this.updateIdleCursor();
       this.markDirty();
@@ -607,6 +946,18 @@ export class CanvasEngine {
     this.mode = 'idle';
     this.snapGuides = [];
     this.marqueeRect = null;
+
+    if (endedMode === 'connect') {
+      const draft = this.connectDraft;
+      this.connectDraft = null;
+      if (draft?.targetId && draft.targetId !== draft.sourceId) {
+        this.callbacks.onConnectItems?.(draft.sourceId, draft.targetId);
+      }
+      this.updateIdleCursor();
+      this.markDirty();
+      return;
+    }
+
     this.updateIdleCursor();
 
     if (endedMode === 'drag') {
@@ -661,11 +1012,30 @@ export class CanvasEngine {
       } else {
         this.lastClick = { id: down.hitItem.id, time: now };
       }
-    } else if (!down.shiftKey) {
-      // Clicked empty canvas -> deselect
+    } else if (down.hitConnectionId) {
+      const now = performance.now();
+      const clickKey = `conn:${down.hitConnectionId}`;
+      if (this.lastClick && this.lastClick.id === clickKey && now - this.lastClick.time < 340) {
+        this.lastClick = null;
+        const mid = this.getConnectionMidpoint(down.hitConnectionId);
+        if (mid) this.callbacks.onEditConnectionLabel?.(down.hitConnectionId, mid);
+      } else {
+        this.lastClick = { id: clickKey, time: now };
+      }
+    } else if (!down.shiftKey && !down.ctrlKey) {
+      // Clicked empty canvas -> deselect items and lines
+      let changed = false;
       if (this.selectedIds.size > 0) {
         this.selectedIds.clear();
         this.callbacks.onSelect([]);
+        changed = true;
+      }
+      if (this.selectedConnectionId) {
+        this.selectedConnectionId = null;
+        this.callbacks.onSelectConnection?.(null);
+        changed = true;
+      }
+      if (changed) {
         this.emitSelectionBounds();
         this.markDirty();
       }
@@ -673,8 +1043,13 @@ export class CanvasEngine {
   };
 
   private handlePointerLeave = () => {
-    if (this.mode === 'idle' && (this.hoverId !== null || this.hoverScrubSec !== null)) {
+    if (
+      this.mode === 'idle' &&
+      (this.hoverId !== null || this.hoverScrubSec !== null || this.hoverPort !== null || this.hoverConnectionId !== null)
+    ) {
       this.hoverId = null;
+      this.hoverPort = null;
+      this.hoverConnectionId = null;
       this.hoverScrubSec = null;
       this.callbacks.onHoverChange?.(null);
       this.markDirty();
@@ -686,13 +1061,15 @@ export class CanvasEngine {
     this.aim = null;
     const [sx, sy] = this.localCoords(e);
 
-    // Pinch-to-zoom on trackpads fires ctrlKey=true wheel events; mouse wheel with Ctrl/Meta also zooms.
-    // Standard mouse wheel (vertical only, large discrete delta) zooms smoothly under cursor;
-    // two-finger trackpad scroll pans naturally!
+    // Pinch-to-zoom / Ctrl+Wheel zooms; Shift+Wheel pans horizontally;
+    // Standard mouse wheel zooms under cursor; two-finger trackpad scroll pans naturally.
     const isPinch = e.ctrlKey || e.metaKey;
-    const looksLikeMouseWheel = !isPinch && e.deltaX === 0 && Math.abs(e.deltaY) >= 40 && e.deltaMode === 0;
+    const looksLikeMouseWheel =
+      !isPinch && !e.shiftKey && e.deltaX === 0 && Math.abs(e.deltaY) >= 40 && e.deltaMode === 0;
 
-    if (isPinch || looksLikeMouseWheel) {
+    if (e.shiftKey && !isPinch) {
+      this.cam.x += (e.deltaY || e.deltaX) / this.cam.z;
+    } else if (isPinch || looksLikeMouseWheel) {
       const sensitivity = isPinch ? 0.01 : 0.0022;
       const factor = Math.exp(-e.deltaY * sensitivity);
       this.cam = zoomAtPoint(this.cam, sx, sy, this.vw, this.vh, factor);
@@ -707,9 +1084,11 @@ export class CanvasEngine {
   };
 
   private updateIdleCursor(): void {
-    if (this.spacePressed) {
+    if (this.connectDraft || this.hoverPort) {
+      this.canvas.style.cursor = 'crosshair';
+    } else if (this.spacePressed) {
       this.canvas.style.cursor = 'grab';
-    } else if (this.hoverId) {
+    } else if (this.hoverId || this.hoverConnectionId) {
       this.canvas.style.cursor = 'pointer';
     } else {
       this.canvas.style.cursor = 'grab';
@@ -840,60 +1219,6 @@ export class CanvasEngine {
       this.vh,
     );
     return this.spatial.queryViewport(wx0, wy0, wx1, wy1);
-  }
-
-  private ensureShadowBitmap(): HTMLCanvasElement {
-    if (this.shadowImg) return this.shadowImg;
-    const sb = this.shadowBleed;
-    const c = document.createElement('canvas');
-    c.width = sb * 6;
-    c.height = sb * 6;
-    const s = c.getContext('2d');
-    if (s) {
-      s.shadowColor = PALETTE.shadowColor;
-      s.shadowBlur = sb * 0.85;
-      s.shadowOffsetX = sb * 6;
-      s.fillStyle = '#000';
-      s.fillRect(sb - sb * 6, sb, sb * 4, sb * 4);
-    }
-    this.shadowImg = c;
-    return c;
-  }
-
-  private drawNineSliceShadow(x: number, y: number, w: number, h: number, alpha = 1): void {
-    const g = this.ctx;
-    const img = this.ensureShadowBitmap();
-    const sb = this.shadowBleed;
-    const rx = x - sb;
-    const ry = y - sb + 8;
-    const rw = w + sb * 2;
-    const rh = h + sb * 2;
-    const e = sb * 2;
-    g.save();
-    g.globalAlpha = alpha;
-    if (rw < e * 2 || rh < e * 2) {
-      g.drawImage(img, rx, ry, rw, rh);
-    } else {
-      const xs = [0, e, sb * 4, sb * 6];
-      const dx = [rx, rx + e, rx + rw - e, rx + rw];
-      const dy = [ry, ry + e, ry + rh - e, ry + rh];
-      for (let i = 0; i < 3; i++) {
-        for (let j = 0; j < 3; j++) {
-          g.drawImage(
-            img,
-            xs[i],
-            xs[j],
-            xs[i + 1] - xs[i],
-            xs[j + 1] - xs[j],
-            dx[i],
-            dy[j],
-            dx[i + 1] - dx[i],
-            dy[j + 1] - dy[j],
-          );
-        }
-      }
-    }
-    g.restore();
   }
 
   /**
@@ -1067,31 +1392,20 @@ export class CanvasEngine {
   private scheduleGlassBackdropNotify(
     occupied: Array<{ x0: number; y0: number; x1: number; y1: number }>,
   ): void {
-    this.lastOccupiedRects = occupied;
-    const now = performance.now();
-    const isMoving = this.mode !== 'idle' || this.aim !== null || this.activeAnimations.size > 0;
-
-    if (!isMoving || now - this.lastBackdropNotifyMs >= BACKDROP_THROTTLE_MS) {
-      this.lastBackdropNotifyMs = now;
-      notifyGlassBackdropChanged(occupied);
+    // Synchronize Liquid Glass buttons 1:1 with every drawn canvas frame (native 60–240Hz VSync, 0-frame lag).
+    if (this.forceBackdropNotify) {
+      this.forceBackdropNotify = false;
+      notifyGlassBackdropChanged();
+      return;
     }
-
-    // Trailing settle flush ensures final resting glass refraction is pixel-accurate (UI-06)
-    if (this.backdropSettleTimer !== null) {
-      window.clearTimeout(this.backdropSettleTimer);
-    }
-    this.backdropSettleTimer = window.setTimeout(() => {
-      this.backdropSettleTimer = null;
-      if (this.destroyed) return;
-      this.lastBackdropNotifyMs = performance.now();
-      notifyGlassBackdropChanged(this.lastOccupiedRects);
-    }, BACKDROP_SETTLE_MS);
+    notifyGlassBackdropChanged(occupied);
   }
 
   private draw(): void {
     const g = this.ctx;
+    const pal = this.palette;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    g.fillStyle = PALETTE.bg;
+    g.fillStyle = pal.bg;
     g.fillRect(0, 0, this.vw, this.vh);
 
     const visible = this.getVisibleItems(80);
@@ -1131,12 +1445,38 @@ export class CanvasEngine {
         this.selectedIds.has(parent.id) ||
         this.hoverId === it.id ||
         this.hoverId === parent.id;
-      g.strokeStyle = isLit ? 'rgba(255, 255, 255, 0.48)' : 'rgba(255, 255, 255, 0.10)';
+      g.strokeStyle = isLit ? pal.relationLit : pal.relationRest;
       g.beginPath();
       g.moveTo(px, py);
       g.lineTo(cx, cy);
       g.stroke();
     }
+    // 1b. Provenance threads between selected/hovered Creative Direction cards and their cited sources
+    for (let i = 0; i < visible.length; i++) {
+      const it = visible[i];
+      const attrs = it.creativeDirection?.attributions;
+      if (!attrs || attrs.length === 0) continue;
+      if (!this.selectedIds.has(it.id) && this.hoverId !== it.id) continue;
+      const cPos = this.getEffectivePosition(it);
+      const [cx, cy] = worldToScreen(cPos.x, cPos.y + it.height * 0.5, this.cam, this.vw, this.vh);
+      const seen = new Set<string>();
+      for (const attr of attrs) {
+        if (!attr.sourceReferenceId || seen.has(attr.sourceReferenceId)) continue;
+        seen.add(attr.sourceReferenceId);
+        const src = this.itemById.get(attr.sourceReferenceId);
+        if (!src) continue;
+        const pPos = this.getEffectivePosition(src);
+        const [px, py] = worldToScreen(pPos.x + src.width, pPos.y + src.height * 0.5, this.cam, this.vw, this.vh);
+        g.strokeStyle = pal.provenanceThread;
+        g.setLineDash([4, 4]);
+        g.beginPath();
+        g.moveTo(px, py);
+        g.lineTo(cx, cy);
+        g.stroke();
+      }
+    }
+    this.drawConnections();
+    g.setLineDash([]);
     g.restore();
 
     // 2. Partition normal vs. actively dragged items so dragged items float smoothly above peers
@@ -1145,7 +1485,7 @@ export class CanvasEngine {
 
     for (let i = 0; i < visible.length; i++) {
       const it = visible[i];
-      if (this.mode === 'drag' && this.selectedIds.has(it.id)) {
+      if (this.mode === 'drag' && !it.frame && this.dragStartPositions.has(it.id)) {
         liftedItems.push(it);
       } else {
         normalItems.push(it);
@@ -1158,44 +1498,33 @@ export class CanvasEngine {
 
     // 3. Magnetic alignment snap guides (visible while dragging)
     if (this.snapGuides.length > 0) {
-      g.save();
-      g.strokeStyle = 'rgba(255, 255, 255, 0.62)';
-      g.lineWidth = 1;
-      for (const guide of this.snapGuides) {
-        g.beginPath();
-        if (guide.axis === 'x') {
-          const [sx, sy0] = worldToScreen(guide.pos, guide.from, this.cam, this.vw, this.vh);
-          const [, sy1] = worldToScreen(guide.pos, guide.to, this.cam, this.vw, this.vh);
-          g.moveTo(Math.round(sx) + 0.5, sy0);
-          g.lineTo(Math.round(sx) + 0.5, sy1);
-        } else {
-          const [sx0, sy] = worldToScreen(guide.from, guide.pos, this.cam, this.vw, this.vh);
-          const [sx1] = worldToScreen(guide.to, guide.pos, this.cam, this.vw, this.vh);
-          g.moveTo(sx0, Math.round(sy) + 0.5);
-          g.lineTo(sx1, Math.round(sy) + 0.5);
-        }
-        g.stroke();
-      }
-      g.restore();
+      this.ensureMcpRenderLoaded()?.renderDragOverlays(g, this.snapGuides, null, this.cam, this.vw, this.vh, pal);
     }
 
     for (let i = 0; i < liftedItems.length; i++) {
       this.drawReference(liftedItems[i], true);
     }
 
+    // 3b. Connection ports & live draft curve (drag-to-connect or click-to-link)
+    if (this.mcpRenderMod && !this.callbacks.drawRelations && (this.mode === 'idle' || this.mode === 'connect')) {
+      this.mcpRenderMod.renderPortsOverlay({
+        ctx: g,
+        itemById: this.itemById,
+        getPos: (it) => this.getEffectivePosition(it),
+        cam: this.cam,
+        vw: this.vw,
+        vh: this.vh,
+        dark: this.theme === 'dark',
+        connectDraft: this.connectDraft,
+        hoverPort: this.hoverPort,
+        hoverId: this.hoverId,
+        selectedIds: this.selectedIds,
+      });
+    }
+
     // 4. Multi-select marquee rectangle
     if (this.mode === 'marquee' && this.marqueeRect) {
-      const rx = Math.min(this.marqueeRect.x0, this.marqueeRect.x1);
-      const ry = Math.min(this.marqueeRect.y0, this.marqueeRect.y1);
-      const rw = Math.abs(this.marqueeRect.x1 - this.marqueeRect.x0);
-      const rh = Math.abs(this.marqueeRect.y1 - this.marqueeRect.y0);
-      g.save();
-      g.fillStyle = 'rgba(255, 255, 255, 0.08)';
-      g.fillRect(rx, ry, rw, rh);
-      g.strokeStyle = PALETTE.accent;
-      g.lineWidth = 1;
-      g.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
-      g.restore();
+      this.ensureMcpRenderLoaded()?.renderDragOverlays(g, [], this.marqueeRect, this.cam, this.vw, this.vh, pal);
     }
 
     // Wake only floating Liquid Glass controls overlapped by visible canvas items
@@ -1222,6 +1551,51 @@ export class CanvasEngine {
       });
     }
     this.scheduleGlassBackdropNotify(occupied);
+    this.callbacks.onFrameTransform?.(
+      this.cam,
+      this.vw,
+      this.vh,
+      this.dragCurrentPositions,
+      this.mode === 'connect' ? 'idle' : this.mode,
+    );
+  }
+
+  private ensureMcpRenderLoaded(): typeof import('./mcpCanvasRender') | null {
+    if (this.mcpRenderMod) return this.mcpRenderMod;
+    if (!this.mcpRenderLoading) {
+      this.mcpRenderLoading = true;
+      void import('./mcpCanvasRender').then((mod) => {
+        this.mcpRenderMod = mod;
+        if (!this.destroyed) {
+          this.unsubscribeCadPosters = mod.subscribeCadPosters(() => {
+            if (!this.destroyed) this.markDirty();
+          });
+          this.markDirty();
+        }
+      });
+    }
+    return null;
+  }
+
+  private drawConnections(): void {
+    if (this.connections.length === 0) return;
+    const mod = this.ensureMcpRenderLoaded();
+    if (!mod) return;
+    mod.renderCanvasConnections({
+      ctx: this.ctx,
+      connections: this.connections,
+      itemById: this.itemById,
+      getEffectivePosition: (item) => this.getEffectivePosition(item),
+      cam: this.cam,
+      vw: this.vw,
+      vh: this.vh,
+      selectedIds: this.selectedIds,
+      hoverId: this.hoverId,
+      selectedConnectionId: this.selectedConnectionId,
+      hoverConnectionId: this.hoverConnectionId,
+      dark: this.theme === 'dark',
+      bgColor: this.palette.bg,
+    });
   }
 
   private drawReference(item: ReferenceItem, isDragging: boolean): void {
@@ -1238,13 +1612,47 @@ export class CanvasEngine {
     const isSelected = this.selectedIds.has(item.id);
     const isHovered = this.hoverId === item.id && this.mode === 'idle';
 
-    // Soft 9-slice shadow only when lifted or hovered
-    if (item.kind !== 'folder' && (isDragging || isHovered || isSelected)) {
-      this.drawNineSliceShadow(sx, sy, sw, sh, (isDragging ? 0.95 : isSelected ? 0.72 : 0.5) * alpha);
+    if (item.frame) {
+      let count = 0;
+      for (const ch of this.items) {
+        if (ch.id === item.id || ch.frame) continue;
+        const cx = ch.x + ch.width / 2;
+        const cy = ch.y + ch.height / 2;
+        if (cx >= pos.x && cx <= pos.x + item.width && cy >= pos.y && cy <= pos.y + item.height) count++;
+      }
+      g.save();
+      g.globalAlpha = alpha;
+      this.ensureMcpRenderLoaded()?.renderSpatialFrame(
+        g, item, sx, sy, sw, sh, this.cam.z, this.theme === 'dark', isSelected, isHovered, count, this.palette,
+      );
+      g.restore();
+      return;
+    }
+
+    const isCardSurface = item.kind !== 'folder';
+    const cardR = isCardSurface
+      ? Math.min(Math.min(sw, sh) * 0.22, Math.max(4, Math.min(18, Math.round(16 * Math.min(1.12, Math.max(0.42, this.cam.z))))))
+      : 0;
+
+    // Soft ambient floating shadow matching Relic's floating glass cards & prompt bar
+    if (isCardSurface && sw > 24 && sh > 20) {
+      const restShadow = item.kind === 'image' || item.kind === 'video' ? 0.22 : 0.42;
+      const shadowAlpha = isDragging ? 0.95 : isSelected ? 0.76 : isHovered ? 0.58 : restShadow;
+      this.ensureMcpRenderLoaded()?.renderNineSliceShadow(
+        g, sx, sy, sw, sh, shadowAlpha * alpha, this.palette.shadowColor,
+      );
     }
 
     g.save();
     g.globalAlpha = alpha;
+
+    // Clip non-folder cards cleanly to concentric rounded corners
+    if (isCardSurface && cardR > 0.5) {
+      g.save();
+      g.beginPath();
+      g.roundRect(sx, sy, sw, sh, cardR);
+      g.clip();
+    }
 
     // Capability plugin tile renderer hook (Phase 00B CapabilityRegistry)
     const customRenderer = capabilityRegistry.getTileRenderer(item.capabilityType);
@@ -1278,33 +1686,73 @@ export class CanvasEngine {
       }
     }
 
+    if (isCardSurface && cardR > 0.5) {
+      g.restore();
+    }
+
     // Folders have their own permanent label and selection treatment.
     if (this.callbacks.drawRelations || item.kind === 'folder') {
       g.restore();
       return;
     }
-    g.strokeStyle = PALETTE.imageOutline;
+    const pal = this.palette;
+    g.strokeStyle = pal.imageOutline;
     g.lineWidth = 1;
-    g.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1));
+    g.beginPath();
+    g.roundRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1), cardR);
+    g.stroke();
 
-    // Selection or Hover outline (with dark underlay on selection for guaranteed contrast over bright white posters)
-    if (isSelected) {
-      g.strokeStyle = PALETTE.darkUnderlay;
-      g.lineWidth = 4;
-      g.strokeRect(sx - 1.5, sy - 1.5, sw + 3, sh + 3);
-
-      g.strokeStyle = PALETTE.accent;
-      g.lineWidth = 1.5;
-      g.strokeRect(sx - 1, sy - 1, sw + 2, sh + 2);
-    } else if (isHovered) {
-      g.strokeStyle = PALETTE.hoverOutline;
+    // Subtle specular top highlight matching Relic's floating glass cards
+    if (sw > 44 && sh > 32 && item.kind !== 'image' && item.kind !== 'video') {
+      g.strokeStyle = pal.topSheen;
       g.lineWidth = 1;
-      g.strokeRect(sx - 0.5, sy - 0.5, sw + 1, sh + 1);
+      g.beginPath();
+      g.moveTo(sx + cardR + 1, sy + 1.25);
+      g.lineTo(sx + sw - cardR - 1, sy + 1.25);
+      g.stroke();
+    }
+
+    // Selection or Hover outline following exact concentric card radius
+    if (isSelected) {
+      g.strokeStyle = pal.selectionUnderlay;
+      g.lineWidth = 4;
+      g.beginPath();
+      g.roundRect(sx - 1.5, sy - 1.5, sw + 3, sh + 3, cardR + 1.5);
+      g.stroke();
+
+      g.strokeStyle = pal.accent;
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.roundRect(sx - 1, sy - 1, sw + 2, sh + 2, cardR + 1);
+      g.stroke();
+    } else if (isHovered) {
+      g.strokeStyle = pal.hoverOutline;
+      g.lineWidth = 1;
+      g.beginPath();
+      g.roundRect(sx - 0.5, sy - 0.5, sw + 1, sh + 1, cardR + 0.5);
+      g.stroke();
+    }
+
+    // Subtle marked detail-region brackets on selected/hovered references
+    if ((isSelected || isHovered) && item.detailRegions && item.detailRegions.length > 0 && sw > 48) {
+      g.save();
+      g.strokeStyle = pal.detailBracket;
+      g.lineWidth = 1;
+      g.setLineDash([3, 3]);
+      for (const reg of item.detailRegions) {
+        g.strokeRect(
+          sx + reg.x * sw,
+          sy + reg.y * sh,
+          Math.max(4, reg.w * sw),
+          Math.max(4, reg.h * sh),
+        );
+      }
+      g.restore();
     }
 
     // Quiet floating caption revealed on hover (never cluttering the canvas at rest)
     if (isHovered && !isDragging && sw > 58 && this.cam.z > 0.22) {
-      this.drawHoverCaption(item, sx, sy + sh + 6, sw);
+      this.ensureMcpRenderLoaded()?.renderHoverCaption(g, item, sx, sy + sh + 6, sw, this.palette);
     }
 
     g.restore();
@@ -1312,6 +1760,7 @@ export class CanvasEngine {
 
   private drawImageItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
     const g = this.ctx;
+    const pal = this.palette;
     const entry = this.resolveBitmap(item, w);
     const source = entry ? selectMipmapSource(entry, w) : null;
 
@@ -1320,112 +1769,25 @@ export class CanvasEngine {
       g.imageSmoothingQuality = w > 180 ? 'high' : 'medium';
       g.drawImage(source as CanvasImageSource, x, y, w, h);
     } else {
-      // Quiet dark structural placeholder preserving aspect bounds while decoding or if unreachable
-      g.fillStyle = PALETTE.placeholder;
-      g.fillRect(x, y, w, h);
-      if (w > 90 && h > 50) {
-        g.fillStyle = PALETTE.textMuted;
-        g.font = `400 ${clampFont(12 * this.cam.z, 10, 13)}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-        const label = entry?.failed
-          ? 'Preview unavailable'
-          : item.provenance.archiveStatus === 'canonical-link'
-            ? item.provenance.domain || 'Saved link'
-            : 'Loading…';
-        g.fillText(truncateText(g, label, w - 24), x + 12, y + h / 2 + 4);
+      const mod = this.ensureMcpRenderLoaded();
+      if (mod) {
+        mod.renderImagePlaceholder(g, item, x, y, w, h, this.cam.z, Boolean(entry?.failed), pal);
+      } else {
+        g.fillStyle = pal.placeholder;
+        g.fillRect(x, y, w, h);
       }
     }
   }
 
   private drawWebsiteItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
-    const g = this.ctx;
     const entry = this.resolveBitmap(item, w);
-    const source = entry ? selectMipmapSource(entry, w) : null;
-    const hasFooter = h > 80 && this.cam.z >= 0.34;
-    const footerH = hasFooter ? Math.min(28, Math.max(20, Math.round(24 * Math.min(1.1, this.cam.z)))) : 0;
-    const mediaH = h - footerH;
-
-    if (source) {
-      const srcW = source instanceof HTMLImageElement ? source.naturalWidth || source.width : source.width;
-      const srcH = source instanceof HTMLImageElement ? source.naturalHeight || source.height : source.height;
-      g.imageSmoothingEnabled = true;
-      g.imageSmoothingQuality = 'high';
-      if (srcW > 0 && srcH > 0 && w > 0 && mediaH > 0) {
-        const srcRatio = srcW / srcH;
-        const dstRatio = w / mediaH;
-        let sx = 0;
-        let sy = 0;
-        let sw = srcW;
-        let sh = srcH;
-        if (srcRatio > dstRatio) {
-          sw = srcH * dstRatio;
-          sx = (srcW - sw) / 2;
-        } else if (srcRatio < dstRatio) {
-          sh = srcW / dstRatio;
-          sy = (srcH - sh) / 2;
-        }
-        g.drawImage(source as CanvasImageSource, sx, sy, sw, sh, x, y, w, mediaH);
-      } else {
-        g.drawImage(source as CanvasImageSource, x, y, w, mediaH);
-      }
+    const source = entry ? (selectMipmapSource(entry, w) as CanvasImageSource | null) : null;
+    const mod = this.ensureMcpRenderLoaded();
+    if (mod) {
+      mod.renderWebsiteCard(this.ctx, item, x, y, w, h, this.cam.z, source, this.palette);
     } else {
-      // Honest canonical link specimen when remote webpage cannot be fetched locally via CORS
-      g.fillStyle = PALETTE.surfaceWeb;
-      g.fillRect(x, y, w, mediaH);
-
-      if (w > 70 && mediaH > 48) {
-        const pad = Math.max(10, Math.min(22, w * 0.065));
-        const scale = Math.min(1.25, Math.max(0.55, w / 340));
-
-        // Top subtle structural bar
-        g.fillStyle = 'rgba(255, 255, 255, 0.04)';
-        g.fillRect(x, y, w, Math.max(18, 26 * scale));
-
-        g.fillStyle = PALETTE.textMuted;
-        g.font = `400 ${Math.max(9, Math.round(11 * scale))}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-        const hostLabel = item.provenance.domain || 'Web link';
-        g.fillText(truncateText(g, hostLabel, w - pad * 2), x + pad, y + Math.max(13, 17 * scale));
-
-        // Website title in crisp hierarchy
-        g.fillStyle = PALETTE.textPrimary;
-        const titlePx = Math.max(11, Math.round(17 * scale));
-        g.font = `500 ${titlePx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-        drawWrappedLines(
-          g,
-          item.title,
-          x + pad,
-          y + Math.max(38, 52 * scale),
-          w - pad * 2,
-          titlePx * 1.3,
-          3,
-        );
-
-        // Honest archive indicator ("Saved link")
-        if (mediaH > 105) {
-          g.fillStyle = PALETTE.textMuted;
-          const metaPx = Math.max(9, Math.round(11 * scale));
-          g.font = `400 ${metaPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-          const status =
-            item.provenance.archiveStatus === 'canonical-link' ? 'Saved link' : 'Web archive';
-          g.fillText(status, x + pad, y + mediaH - pad * 0.7);
-        }
-      }
-    }
-
-    if (hasFooter) {
-      g.fillStyle = '#151515';
-      g.fillRect(x, y + mediaH, w, footerH);
-      g.fillStyle = 'rgba(255, 255, 255, 0.08)';
-      g.fillRect(x, y + mediaH, w, 1);
-
-      const fontSize = Math.max(9.5, Math.min(12, Math.round(11 * this.cam.z)));
-      g.font = `400 ${fontSize}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-      g.fillStyle = PALETTE.textSecondary;
-      const domainText = item.provenance.domain || item.title;
-      g.fillText(
-        truncateText(g, domainText, w - 20),
-        x + 10,
-        y + mediaH + footerH / 2 + fontSize * 0.34,
-      );
+      this.ctx.fillStyle = this.palette.surfaceWeb;
+      this.ctx.fillRect(x, y, w, h);
     }
   }
 
@@ -1437,352 +1799,78 @@ export class CanvasEngine {
     h: number,
     activePreview: boolean,
   ): void {
-    const g = this.ctx;
-    const duration = item.video?.durationSec ?? 8;
     const previewSec =
       activePreview && this.hoverId === item.id && this.hoverScrubSec !== null
         ? this.hoverScrubSec
         : item.video?.currentPreviewSec ?? 1.8;
-
-    if (item.video?.syntheticPreset) {
-      // Cache offscreen synthetic frame when scrub time hasn't changed
-      let cached = this.syntheticPreviewCache.get(item.id);
-      if (!cached) {
-        const off = document.createElement('canvas');
-        off.width = 480;
-        off.height = 270;
-        cached = { canvas: off, sec: -1 };
-        this.syntheticPreviewCache.set(item.id, cached);
-      }
-      if (Math.abs(cached.sec - previewSec) > 0.03) {
-        const octx = cached.canvas.getContext('2d');
-        if (octx) {
-          renderSyntheticVideoFrame(
-            octx,
-            previewSec,
-            duration,
-            cached.canvas.width,
-            cached.canvas.height,
-            item.video.syntheticPreset,
-          );
-          cached.sec = previewSec;
-        }
-      }
-      g.imageSmoothingEnabled = true;
-      g.imageSmoothingQuality = 'high';
-      g.drawImage(cached.canvas, x, y, w, h);
+    const entry = item.video?.syntheticPreset ? null : this.resolveBitmap(item, w);
+    const source = entry ? (selectMipmapSource(entry, w) as CanvasImageSource | null) : null;
+    const mod = this.ensureMcpRenderLoaded();
+    if (mod) {
+      mod.renderVideoCard(
+        this.ctx,
+        item,
+        x,
+        y,
+        w,
+        h,
+        this.cam.z,
+        previewSec,
+        activePreview,
+        source,
+        this.palette.placeholder,
+        () => {
+          if (!this.destroyed) this.markDirty();
+        },
+      );
     } else {
-      const entry = this.resolveBitmap(item, w);
-      const source = entry ? selectMipmapSource(entry, w) : null;
-      if (source) {
-        g.imageSmoothingEnabled = true;
-        g.imageSmoothingQuality = w > 180 ? 'high' : 'medium';
-        g.drawImage(source as CanvasImageSource, x, y, w, h);
-      } else {
-        g.fillStyle = PALETTE.placeholder;
-        g.fillRect(x, y, w, h);
-        if (w > 90 && h > 54) {
-          g.fillStyle = PALETTE.textMuted;
-          g.font = `400 ${clampFont(12 * this.cam.z, 10, 13)}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-          const label = item.title || 'Saved video';
-          g.fillText(truncateText(g, label, w - 24), x + 12, y + h / 2 + 4);
-        }
-      }
-    }
-
-    // Subtle timecode indicator & interactive hover scrub hairline (never heavy clutter at rest)
-    if (w > 76 && h > 44) {
-      const progress = Math.max(0, Math.min(1, previewSec / Math.max(0.1, duration)));
-
-      // Timecode chip in bottom-right with dark scrim for guaranteed legibility
-      const tc = formatTimecode(activePreview ? previewSec : duration);
-      const fontSize = Math.max(10, Math.min(12, Math.round(11 * Math.max(0.85, this.cam.z))));
-      g.font = `500 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      const tw = g.measureText(tc).width;
-      const chipW = tw + 12;
-      const chipH = fontSize + 8;
-      const cx = x + w - chipW - 8;
-      const cy = y + h - chipH - (activePreview ? 10 : 8);
-
-      g.fillStyle = 'rgba(16, 16, 16, 0.84)';
-      g.beginPath();
-      g.roundRect(cx, cy, chipW, chipH, 4);
-      g.fill();
-
-      g.fillStyle = PALETTE.textPrimary;
-      g.fillText(tc, cx + 6, cy + chipH - 5);
-
-      // Hairline scrubber along bottom edge when hovered/selected
-      if (activePreview) {
-        g.fillStyle = 'rgba(255, 255, 255, 0.20)';
-        g.fillRect(x, y + h - 3, w, 3);
-        g.fillStyle = PALETTE.accent;
-        g.fillRect(x, y + h - 3, w * progress, 3);
-      }
+      this.ctx.fillStyle = this.palette.placeholder;
+      this.ctx.fillRect(x, y, w, h);
     }
   }
 
   private drawTypographyItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
-    const g = this.ctx;
-    const meta = item.typography;
-    g.fillStyle = meta?.backgroundHex || PALETTE.surfaceType;
-    g.fillRect(x, y, w, h);
-
-    if (w < 46 || h < 34) return;
-
-    const pad = Math.max(10, Math.min(22, w * 0.075));
-    const scale = Math.min(1.4, Math.max(0.42, w / 280));
-    const fontFamily =
-      meta?.styleVariant === 'serif'
-        ? '"Iowan Old Style", Georgia, serif'
-        : meta?.styleVariant === 'mono'
-          ? 'ui-monospace, SFMono-Regular, Menlo, monospace'
-          : '-apple-system, BlinkMacSystemFont, system-ui, sans-serif';
-
-    // Giant optical glyph specimen
-    const glyphPx = Math.max(18, Math.round(62 * scale));
-    g.fillStyle = meta?.inkHex || PALETTE.textPrimary;
-    g.font = `400 ${glyphPx}px ${fontFamily}`;
-    g.fillText(meta?.specimenGlyph || 'Ag', x + pad, y + pad + glyphPx * 0.86);
-
-    if (w > 110 && h > 84) {
-      // Specimen sentence
-      const linePx = Math.max(10, Math.round(13 * scale));
-      g.fillStyle = PALETTE.textSecondary;
-      g.font = `400 ${linePx}px ${fontFamily}`;
-      g.fillText(
-        truncateText(g, meta?.specimenLine || item.title, w - pad * 2),
-        x + pad,
-        y + h - pad - Math.round(20 * scale),
-      );
-
-      // Hairline rule + foundry/classification footer
-      g.fillStyle = 'rgba(255, 255, 255, 0.08)';
-      g.fillRect(x + pad, y + h - pad - Math.round(13 * scale), w - pad * 2, 1);
-
-      const metaPx = Math.max(9, Math.round(10.5 * scale));
-      g.fillStyle = PALETTE.textMuted;
-      g.font = `400 ${metaPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-      const footer = [meta?.family || item.title, meta?.weights].filter(Boolean).join(' · ');
-      g.fillText(truncateText(g, footer, w - pad * 2), x + pad, y + h - pad + 2);
+    const mod = this.ensureMcpRenderLoaded();
+    if (!mod) {
+      this.ctx.fillStyle = this.palette.surfaceType;
+      this.ctx.fillRect(x, y, w, h);
+      return;
     }
+    mod.renderTypographyCard(this.ctx, item, x, y, w, h, this.theme === 'dark', this.palette);
   }
 
   private drawArticleItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
-    const g = this.ctx;
-    g.fillStyle = PALETTE.surfaceArticle;
-    g.fillRect(x, y, w, h);
-
-    if (w < 64 || h < 44) return;
-
-    const pad = Math.max(12, Math.min(26, w * 0.06));
-    const scale = Math.min(1.25, Math.max(0.48, w / 420));
-
-    // Publication kicker
-    const kickerPx = Math.max(9, Math.round(11 * scale));
-    g.fillStyle = PALETTE.textMuted;
-    g.font = `500 ${kickerPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-    const kicker = item.article?.publication || item.provenance.domain || 'Editorial';
-    g.fillText(truncateText(g, kicker, w - pad * 2), x + pad, y + pad + kickerPx);
-
-    // Editorial serif headline
-    const headPx = Math.max(12, Math.round(20 * scale));
-    g.fillStyle = PALETTE.textPrimary;
-    g.font = `500 ${headPx}px "Iowan Old Style", Georgia, serif`;
-    const headEndY = drawWrappedLines(
-      g,
-      item.title,
-      x + pad,
-      y + pad + kickerPx + Math.round(24 * scale),
-      w - pad * 2,
-      headPx * 1.24,
-      2,
-    );
-
-    // Excerpt body
-    if (h > 105 && item.article?.excerpt) {
-      const bodyPx = Math.max(10, Math.round(13 * scale));
-      g.fillStyle = PALETTE.textSecondary;
-      g.font = `400 ${bodyPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-      drawWrappedLines(
-        g,
-        item.article.excerpt,
-        x + pad,
-        headEndY + Math.round(24 * scale),
-        w - pad * 2,
-        bodyPx * 1.48,
-        3,
-      );
+    const mod = this.ensureMcpRenderLoaded();
+    if (!mod) {
+      this.ctx.fillStyle = this.palette.surfaceArticle;
+      this.ctx.fillRect(x, y, w, h);
+      return;
     }
-
-    // Quiet bottom attribution line
-    if (h > 120) {
-      const footPx = Math.max(9, Math.round(11 * scale));
-      g.fillStyle = PALETTE.textMuted;
-      g.font = `400 ${footPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-      const parts = [
-        item.provenance.author,
-        item.article?.readingMinutes ? `${item.article.readingMinutes} min read` : null,
-        item.provenance.domain,
-      ].filter(Boolean);
-      g.fillText(truncateText(g, parts.join(' · '), w - pad * 2), x + pad, y + h - pad + 2);
-    }
+    mod.renderArticleCard(this.ctx, item, x, y, w, h, this.palette);
   }
 
   private drawNoteItem(item: ReferenceItem, x: number, y: number, w: number, h: number): void {
-    const g = this.ctx;
-    g.fillStyle = PALETTE.surfaceNote;
-    g.fillRect(x, y, w, h);
-
-    if (w < 54 || h < 40) return;
-
-    const pad = Math.max(12, Math.min(22, w * 0.075));
-    const scale = Math.min(1.25, Math.max(0.5, w / 280));
-    const titlePx = Math.max(11, Math.round(15 * scale));
-
-    g.fillStyle = PALETTE.textPrimary;
-    g.font = `500 ${titlePx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-    const nextY = drawWrappedLines(
-      g,
-      item.title,
-      x + pad,
-      y + pad + titlePx,
-      w - pad * 2,
-      titlePx * 1.32,
-      2,
-    );
-
-    if (item.note && h > 76) {
-      const bodyPx = Math.max(10, Math.round(13 * scale));
-      g.fillStyle = PALETTE.textSecondary;
-      g.font = `400 ${bodyPx}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-      drawWrappedLines(
-        g,
-        item.note,
-        x + pad,
-        nextY + bodyPx + Math.round(10 * scale),
-        w - pad * 2,
-        bodyPx * 1.5,
-        5,
-      );
+    const mod = this.ensureMcpRenderLoaded();
+    if (!mod) {
+      this.ctx.fillStyle = this.palette.surfaceNote;
+      this.ctx.fillRect(x, y, w, h);
+      return;
     }
+    mod.renderNoteCard(this.ctx, item, x, y, w, h, this.cam.z, this.theme === 'dark', this.palette);
   }
 
   private folderArt?: HTMLImageElement;
 
   private drawFolderItem(item: ReferenceItem, x: number, y: number, w: number, h: number, selected: boolean): void {
-    // All folders share the same static Rare UI artwork. Load only when one is visible.
     if (!this.folderArt) {
       const art = new Image();
       art.onload = () => { if (!this.destroyed) this.markDirty(); };
       art.src = '/assets/rare-folder.svg';
       this.folderArt = art;
     }
-    const g = this.ctx;
-    const font = Math.min(20, Math.max(11, Math.round(h * 0.08)));
-    const caption = Math.min(h * 0.4, font + 14);
-    const scale = Math.min(w / 348, (h - caption) / 276);
-    const center = x + w / 2;
-    if (this.folderArt.naturalWidth) {
-      g.drawImage(this.folderArt, center - 174 * scale, y + (h - caption) / 2 - 138 * scale,
-        348 * scale, 276 * scale);
-    } else {
-      g.fillStyle = PALETTE.textSecondary;
-      g.fillRect(center - 100 * scale, y + 75 * scale, 200 * scale, 145 * scale);
-    }
-    g.font = `500 ${font}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-    const count = item.folderPortal?.itemCount;
-    const suffix = count && w >= 120 ? `  ·  ${count}` : '';
-    const name = truncateText(g, item.title, Math.max(36, w - g.measureText(suffix).width - 12));
-    const labelWidth = g.measureText(name + suffix).width;
-    const left = center - labelWidth / 2;
-    const baseline = y + h - caption + Math.max(font + 4, caption - 4);
-    if (selected) {
-      g.fillStyle = '#494949';
-      g.beginPath();
-      g.roundRect(left - 6, baseline - font - 2, labelWidth + 12, font + 7, 5);
-      g.fill();
-    }
-    g.fillStyle = PALETTE.textPrimary;
-    g.fillText(name, left, baseline);
-    if (suffix) {
-      g.fillStyle = PALETTE.textSecondary;
-      g.fillText(suffix, left + g.measureText(name).width, baseline);
-    }
+    const mod = this.ensureMcpRenderLoaded();
+    if (mod) mod.renderFolderCard(this.ctx, item, x, y, w, h, selected, this.folderArt, this.palette);
   }
-
-  private drawHoverCaption(item: ReferenceItem, x: number, y: number, maxWidth: number): void {
-    const g = this.ctx;
-    g.font = '500 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
-    const label = truncateText(g, item.title, Math.max(160, maxWidth));
-    const textW = g.measureText(label).width;
-    const boxW = textW + 14;
-    const boxH = 22;
-
-    g.fillStyle = 'rgba(16, 16, 16, 0.92)';
-    g.beginPath();
-    g.roundRect(x, y, boxW, boxH, 5);
-    g.fill();
-
-    g.fillStyle = PALETTE.textPrimary;
-    g.fillText(label, x + 7, y + 15);
-  }
-}
-
-function clampFont(val: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.round(val)));
-}
-
-function truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
-  if (maxWidth <= 8) return '';
-  if (ctx.measureText(text).width <= maxWidth) return text;
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (ctx.measureText(text.slice(0, mid) + '…').width <= maxWidth) {
-      lo = mid;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return lo > 0 ? text.slice(0, lo) + '…' : '';
-}
-
-function drawWrappedLines(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  maxWidth: number,
-  lineHeight: number,
-  maxLines: number,
-): number {
-  const words = text.split(/\s+/).filter(Boolean);
-  let line = '';
-  let lineIndex = 0;
-  let cursorY = y;
-
-  for (let i = 0; i < words.length; i++) {
-    const test = line ? `${line} ${words[i]}` : words[i];
-    if (ctx.measureText(test).width > maxWidth && line) {
-      if (lineIndex === maxLines - 1) {
-        ctx.fillText(truncateText(ctx, `${line} ${words.slice(i).join(' ')}`, maxWidth), x, cursorY);
-        return cursorY;
-      }
-      ctx.fillText(line, x, cursorY);
-      line = words[i];
-      lineIndex++;
-      cursorY += lineHeight;
-    } else {
-      line = test;
-    }
-  }
-
-  if (line) {
-    ctx.fillText(truncateText(ctx, line, maxWidth), x, cursorY);
-  }
-  return cursorY;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {

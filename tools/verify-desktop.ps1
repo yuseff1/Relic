@@ -17,7 +17,7 @@ for($i=0; $i -le $Restarts -or [datetime]::UtcNow -lt $until; $i++){
   $elapsed=$timer.ElapsedMilliseconds
   $file=Join-Path $dir 'report.json'
   $r=Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
-  if($p.ExitCode -ne 0 -or !$r.ok -or $r.phase -ne $(if($i){'restart'}else{'create'}) -or
+  if($p.ExitCode -ne 0 -or !$r.ok -or !$r.desktopParity -or $r.phase -ne $(if($i){'restart'}else{'create'}) -or
       ($i -eq 0 -and $r.abortTrials -ne 1000) -or $r.references -ne 2){
     throw "Verification failed on run $i $($r | ConvertTo-Json -Depth 8 -Compress)"
   }

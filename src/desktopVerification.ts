@@ -162,6 +162,40 @@ export async function verify(session: LibrarySession, capture: ReturnType<typeof
     metrics.atlasUI = await (await import('../tools/atlas-ui')).verifyAtlasUI(source);
     if ('__ATLAS_BENCH__' in window) metrics.controlDistances = await (await import('../tools/atlas-controls')).controlDistances();
     metrics.atlas = await (await import('../tools/atlas-desktop')).verifyAtlas('__ATLAS_BENCH__' in window);
+
+    // Desktop parity verification: embedded MCP server, scoped tokens, OS keyring, URL guard, CAD, and local board store
+    const rtInfo = await invoke<{ endpoint: string; port: number; authRequired: boolean; manifestPath?: string }>('mcp_runtime_info');
+    requireCheck(rtInfo.endpoint.startsWith('http://127.0.0.1:') && rtInfo.port > 0 && rtInfo.authRequired, 'mcp_runtime_info');
+    const createdCli = await invoke<{ client: { id: string; scope: string }; token: string }>('mcp_create_client', { name: 'verify-agent', scope: 'read' });
+    requireCheck(createdCli.client.id && createdCli.token.startsWith('rlc_'), 'mcp_create_client');
+    const afterRevoke = await invoke<Array<{ id: string; revokedAt?: number }>>('mcp_revoke_client', { clientId: createdCli.client.id });
+    requireCheck(afterRevoke.some((c) => c.id === createdCli.client.id && Boolean(c.revokedAt)), 'mcp_revoke_client');
+    const credStatus = await invoke<{ storage: string }>('ai_credentials_status');
+    requireCheck(credStatus.storage === 'os-keyring', 'ai_credentials_status');
+    const privateBlocked = await invoke('capture_url', { url: 'http://127.0.0.1:80/' }).then(() => false, () => true);
+    requireCheck(privateBlocked, 'capture_url must reject loopback');
+    const boardSnap = await invoke<{ slug: string }>('board_publish', {
+      payload: {
+        title: 'Desktop Verify Board',
+        theme: 'dark',
+        items: [{ id: 'verify-item-1', title: 'Quartz', kind: 'note', x: 0, y: 0, width: 240, height: 140 }],
+        connections: [],
+        comments: [],
+      },
+    });
+    const loadedBoard = await invoke<{ slug: string } | null>('board_load', { slug: boardSnap.slug });
+    requireCheck(loadedBoard?.slug === boardSnap.slug, 'board_publish/board_load');
+    const { executeDesktopMcpRpc } = await import('./core/desktopMcpWorker');
+    const cadProbe = executeDesktopMcpRpc({
+      jsonrpc: '2.0',
+      id: 'verify-cad',
+      method: 'tools/call',
+      params: { name: 'relic_create_cad', arguments: { title: 'Verify Monolith', preset: 'arrakis-citadel', x: 0, y: 0 } },
+    });
+    requireCheck(cadProbe && !cadProbe.error, 'desktop CAD MCP execution');
+    metrics.desktopParity = true;
+    metrics.mcpPort = rtInfo.port;
+
     await invoke('desktop_report',{report:{ok:true,...metrics}});
   } catch (err) {
     await invoke('desktop_report',{report:{ok:false,...metrics,error:String(err)}});

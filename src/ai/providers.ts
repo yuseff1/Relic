@@ -508,6 +508,7 @@ export class CloudProxyProvider implements InferenceProvider {
   readonly requiresNetwork = true;
   readonly destinationHost: string;
   private readonly endpoint: string;
+  private readonly hasCustomFetch: boolean;
   private readonly fetchFn: typeof fetch;
   private readonly isOnlineFn: () => boolean;
 
@@ -518,6 +519,7 @@ export class CloudProxyProvider implements InferenceProvider {
     this.id = providerId;
     this.destinationHost = providerId === 'anthropic' ? 'api.anthropic.com' : 'api.openai.com';
     this.endpoint = options?.endpoint ?? '/api/ai/structured';
+    this.hasCustomFetch = Boolean(options?.fetchFn);
     this.fetchFn = options?.fetchFn ?? ((...args) => globalThis.fetch(...args));
     this.isOnlineFn = options?.isOnlineFn ?? (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
   }
@@ -585,6 +587,8 @@ export class CloudProxyProvider implements InferenceProvider {
     const maxRetries = Math.max(0, Math.min(2, req.maxRetries ?? 1));
     const timeoutMs = req.timeoutMs ?? 25_000;
     const allowedSourceIds = new Set(req.contextPacket.untrustedReferenceData.map((r) => r.id));
+    const useNativeDesktopIpc =
+      !this.hasCustomFetch && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       throwIfAborted(req.signal, this.id);
@@ -601,44 +605,64 @@ export class CloudProxyProvider implements InferenceProvider {
       const timer = setTimeout(() => attemptController.abort(), timeoutMs);
 
       try {
-        const res = await this.fetchFn(this.endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: attemptController.signal,
-          body: JSON.stringify({
-            providerId: this.id,
-            modelId: req.modelId,
-            consentConfirmed: true,
-            contextPacket: req.contextPacket,
-          }),
-        });
-
-        clearTimeout(timer);
-        req.signal?.removeEventListener('abort', onOuterAbort);
-
-        const body = (await res.json().catch(() => null)) as
+        let body:
           | { error?: string; code?: ProviderErrorCode; directions?: unknown; usage?: Partial<InferenceResult['usage']> }
-          | null;
+          | null = null;
 
-        if (!res.ok) {
-          const code: ProviderErrorCode =
-            body?.code ??
-            (res.status === 429
-              ? 'RATE_LIMITED'
-              : res.status === 503
-                ? 'PROVIDER_UNAVAILABLE'
-                : 'NETWORK_ERROR');
-          const retryable = code === 'RATE_LIMITED' || res.status === 502 || res.status === 504;
-          if (retryable && attempt <= maxRetries) {
-            await sleepAbortable(350 * attempt, req.signal, this.id);
-            continue;
-          }
-          throw new ProviderError(
-            code,
-            body?.error || `Cloud provider returned HTTP ${res.status}.`,
-            this.id,
-            retryable,
+        if (useNativeDesktopIpc) {
+          const { requestStructuredAi } = await import('../core/backendTransport');
+          const nativeRes = await requestStructuredAi(
+            {
+              providerId: this.id as 'anthropic' | 'openai',
+              modelId: req.modelId,
+              consentConfirmed: true,
+              contextPacket: req.contextPacket as unknown as Record<string, unknown>,
+            },
+            attemptController.signal,
           );
+          clearTimeout(timer);
+          req.signal?.removeEventListener('abort', onOuterAbort);
+          body = nativeRes;
+        } else {
+          const res = await this.fetchFn(this.endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: attemptController.signal,
+            body: JSON.stringify({
+              providerId: this.id,
+              modelId: req.modelId,
+              consentConfirmed: true,
+              contextPacket: req.contextPacket,
+            }),
+          });
+
+          clearTimeout(timer);
+          req.signal?.removeEventListener('abort', onOuterAbort);
+
+          body = (await res.json().catch(() => null)) as
+            | { error?: string; code?: ProviderErrorCode; directions?: unknown; usage?: Partial<InferenceResult['usage']> }
+            | null;
+
+          if (!res.ok) {
+            const code: ProviderErrorCode =
+              body?.code ??
+              (res.status === 429
+                ? 'RATE_LIMITED'
+                : res.status === 503
+                  ? 'PROVIDER_UNAVAILABLE'
+                  : 'NETWORK_ERROR');
+            const retryable = code === 'RATE_LIMITED' || res.status === 502 || res.status === 504;
+            if (retryable && attempt <= maxRetries) {
+              await sleepAbortable(350 * attempt, req.signal, this.id);
+              continue;
+            }
+            throw new ProviderError(
+              code,
+              body?.error || `Cloud provider returned HTTP ${res.status}.`,
+              this.id,
+              retryable,
+            );
+          }
         }
 
         const validated = validateDirectionsPayload(body, {

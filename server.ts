@@ -7,8 +7,9 @@ import {
   RELIC_MCP_PROMPTS,
   RELIC_MCP_TOOLS,
   RelicMcpHub,
-  verifyMcpAuthHeader,
+  isToolAllowedForScope,
   type JsonRpcRequest,
+  type McpClientScope,
 } from './src/server/mcpServer.ts';
 import { buildMcpClientConfigs } from './src/core/mcpClients.ts';
 import { loadBoardSnapshot, publishBoardSnapshot } from './src/server/boardStore.ts';
@@ -41,22 +42,54 @@ function checkRateLimit(key: string): boolean {
   return true;
 }
 
+function isAllowedBrowserOrigin(origin: string | undefined, hostHeader: string | undefined): boolean {
+  if (!origin) return true; // Non-browser CLI/agent clients omit Origin
+  try {
+    const parsed = new URL(origin);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]') {
+      return true;
+    }
+    if (hostHeader && parsed.host.toLowerCase() === hostHeader.toLowerCase()) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   const mcpHub = new RelicMcpHub();
 
-  // CORS preflight for external Streamable HTTP MCP clients (Cursor, Claude Code, Codex, MCP Inspector)
-  app.options('/api/mcp', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+  // CORS preflight for local/same-origin Streamable HTTP MCP clients
+  app.options('/api/mcp', (req, res) => {
+    const origin = req.headers.origin;
+    if (origin && isAllowedBrowserOrigin(origin, req.headers.host)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, MCP-Protocol-Version');
     res.status(204).end();
   });
 
-  // MCP JSON-RPC 2.0 Streamable HTTP endpoint (supports Claude Code, Cursor, Codex, OpenCode, Grok Bot)
+  // MCP JSON-RPC 2.0 Streamable HTTP endpoint (supports Claude Code, Codex, Antigravity, OpenCode, Cursor)
   app.post('/api/mcp', express.json({ limit: '384kb' }), (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const origin = req.headers.origin;
+    if (origin && !isAllowedBrowserOrigin(origin, req.headers.host)) {
+      res.status(403).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32003, message: 'Forbidden origin for Relic MCP endpoint.' },
+      });
+      return;
+    }
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Expose-Headers', 'MCP-Protocol-Version');
     const clientIp = req.ip || req.socket.remoteAddress || 'local';
     if (!checkRateLimit(`mcp:${clientIp}`)) {
@@ -67,23 +100,48 @@ async function startServer() {
       });
       return;
     }
-    if (!verifyMcpAuthHeader(req.headers.authorization, process.env.RELIC_MCP_TOKEN)) {
+    const auth = mcpHub.authorizeRequest(req.headers.authorization, process.env.RELIC_MCP_TOKEN);
+    if (!auth.ok) {
       res.status(401).json({
         jsonrpc: '2.0',
         id: null,
-        error: { code: -32001, message: 'Unauthorized. Provide a valid Bearer RELIC_MCP_TOKEN.' },
+        error: { code: -32001, message: auth.reason },
       });
       return;
     }
+
+    const checkScope = (rpc: JsonRpcRequest): { ok: true } | { ok: false; tool: string } => {
+      if (rpc?.method === 'tools/call') {
+        const tool = typeof rpc.params?.name === 'string' ? rpc.params.name : '';
+        if (tool && !isToolAllowedForScope(tool, auth.scope)) {
+          return { ok: false, tool };
+        }
+      }
+      return { ok: true };
+    };
 
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('MCP-Protocol-Version', MCP_PROTOCOL_VERSION);
 
     const payload = req.body;
     if (Array.isArray(payload)) {
-      const responses = payload
-        .slice(0, 20)
-        .map((item) => mcpHub.handleJsonRpc(item as JsonRpcRequest))
+      const slice = payload.slice(0, 20) as JsonRpcRequest[];
+      for (const item of slice) {
+        const sc = checkScope(item);
+        if (!sc.ok) {
+          res.status(403).json({
+            jsonrpc: '2.0',
+            id: item.id ?? null,
+            error: {
+              code: -32003,
+              message: `Scope "${auth.scope}" does not allow calling tool "${sc.tool}".`,
+            },
+          });
+          return;
+        }
+      }
+      const responses = slice
+        .map((item) => mcpHub.handleJsonRpc(item))
         .filter((r): r is NonNullable<typeof r> => r !== null);
       if (responses.length === 0) {
         res.status(202).end();
@@ -93,7 +151,21 @@ async function startServer() {
       return;
     }
 
-    const result = mcpHub.handleJsonRpc(payload as JsonRpcRequest);
+    const rpc = payload as JsonRpcRequest;
+    const sc = checkScope(rpc);
+    if (!sc.ok) {
+      res.status(403).json({
+        jsonrpc: '2.0',
+        id: rpc?.id ?? null,
+        error: {
+          code: -32003,
+          message: `Scope "${auth.scope}" does not allow calling tool "${sc.tool}".`,
+        },
+      });
+      return;
+    }
+
+    const result = mcpHub.handleJsonRpc(rpc);
     if (result === null) {
       res.status(202).end();
       return;
@@ -108,17 +180,29 @@ async function startServer() {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
+    const lastEventHeader = req.headers['last-event-id'];
+    const sinceParam = typeof req.query.sinceSeq === 'string' ? req.query.sinceSeq : undefined;
+    const sinceSeq = Number(sinceParam ?? (Array.isArray(lastEventHeader) ? lastEventHeader[0] : lastEventHeader) ?? 0);
+
     res.write(
       `event: connected\ndata: ${JSON.stringify({
         protocolVersion: MCP_PROTOCOL_VERSION,
         toolsCount: RELIC_MCP_TOOLS.length,
         connectedClients: mcpHub.getClientCount() + 1,
+        workspaceRevision: mcpHub.getWorkspaceRevision(),
+        latestSeq: mcpHub.getEventSeq(),
         activity: mcpHub.getActivity(15),
       })}\n\n`,
     );
 
+    if (Number.isFinite(sinceSeq) && sinceSeq > 0) {
+      for (const missed of mcpHub.getEventsSince(sinceSeq)) {
+        res.write(`id: ${missed.seq ?? 0}\nevent: canvas\ndata: ${JSON.stringify(missed)}\n\n`);
+      }
+    }
+
     const unsubscribe = mcpHub.subscribe((event) => {
-      res.write(`event: canvas\ndata: ${JSON.stringify(event)}\n\n`);
+      res.write(`id: ${event.seq ?? 0}\nevent: canvas\ndata: ${JSON.stringify(event)}\n\n`);
     });
 
     const keepalive = setInterval(() => {
@@ -137,30 +221,68 @@ async function startServer() {
       mcpHub.syncFromClient(req.body);
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.status(200).json({ ok: true, connectedClients: mcpHub.getClientCount() });
+    res.status(200).json({
+      ok: true,
+      connectedClients: mcpHub.getClientCount(),
+      workspaceRevision: mcpHub.getWorkspaceRevision(),
+    });
   });
 
-  // Read-only status & recent agent activity for the Relic MCP UI popover
+  // Read-only status, authorized clients, active ops & recent agent activity for the Relic MCP UI popover
   app.get('/api/mcp/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({
       ok: true,
       protocolVersion: MCP_PROTOCOL_VERSION,
-      authRequired: Boolean(process.env.RELIC_MCP_TOKEN?.trim()),
+      authRequired: Boolean(process.env.RELIC_MCP_TOKEN?.trim()) || mcpHub.hasActiveClientTokens(),
       connectedClients: mcpHub.getClientCount(),
+      workspaceRevision: mcpHub.getWorkspaceRevision(),
+      clients: mcpHub.listClients(),
+      activeOps: mcpHub.getActiveOperations(),
       tools: RELIC_MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
       prompts: RELIC_MCP_PROMPTS.map((p) => ({ name: p.name, description: p.description })),
       activity: mcpHub.getActivity(15),
     });
   });
 
-  // Ready-to-use client setup snippets & deep links for adding Relic to Claude Code, Cursor, Codex, Desktop, Windsurf
+  // Per-client scoped Bearer token management (same-origin local UI)
+  app.get('/api/mcp/clients', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ ok: true, clients: mcpHub.listClients() });
+  });
+
+  app.post('/api/mcp/clients', express.json({ limit: '16kb' }), (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name : 'External agent';
+    const rawScope = req.body?.scope;
+    const scope: McpClientScope = rawScope === 'read' || rawScope === 'admin' ? rawScope : 'write';
+    const created = mcpHub.createClientToken(name, scope);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({ ok: true, ...created });
+  });
+
+  app.delete('/api/mcp/clients/:id', (req, res) => {
+    const revoked = mcpHub.revokeClientToken(String(req.params.id || '').trim());
+    res.setHeader('Cache-Control', 'no-store');
+    if (!revoked) {
+      res.status(404).json({ ok: false, error: 'Client token not found.' });
+      return;
+    }
+    res.status(200).json({ ok: true, clients: mcpHub.listClients() });
+  });
+
+  app.post('/api/mcp/cancel', express.json({ limit: '8kb' }), (req, res) => {
+    const opId = typeof req.body?.opId === 'string' && req.body.opId.trim() ? req.body.opId.trim() : undefined;
+    const cancelled = mcpHub.cancelOperation(opId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ ok: true, cancelled });
+  });
+
+  // Ready-to-use client setup snippets & deep links for Claude Code, Codex, Antigravity, OpenCode, Cursor
   app.get('/api/mcp/config', (req, res) => {
     const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'http';
     const host = req.headers.host || `localhost:${PORT}`;
     const endpoint = `${proto}://${host}/api/mcp`;
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Access-Control-Allow-Origin', '*');
     res.status(200).json({
       ok: true,
       endpoint,
@@ -198,6 +320,16 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '64kb' }));
+
+  app.get('/api/ai/credentials/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      storage: 'env',
+      anthropicConfigured: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
+      openaiConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+    });
+  });
 
   app.post('/api/ai/structured', async (req, res) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'local';

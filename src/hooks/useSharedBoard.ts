@@ -18,7 +18,7 @@ export function useSharedBoard(
   const [remixing, setRemixing] = useState(false);
 
   useEffect(() => {
-    if (desktop || !session.ready || !window.location.search.includes('board=')) return;
+    if (!session.ready || !window.location.search.includes('board=')) return;
     void import('./boardShareOps').then(async ({ maybeLoadBoardFromUrlOp }) => {
       const board = await maybeLoadBoardFromUrlOp();
       if (!board) {
@@ -59,7 +59,7 @@ export function useSharedBoard(
   }, [engineRef, session.items]);
 
   const shareProps =
-    desktop || sharedBoard
+    sharedBoard
       ? undefined
       : {
           defaultTitle:

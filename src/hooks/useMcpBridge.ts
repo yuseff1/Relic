@@ -257,31 +257,35 @@ export function useMcpBridge(
       unlinkSelectedItems: () => dispatchEdge({ kind: 'unlinkSelected' }),
       handleUnifiedUndo: () => stepHist('undo'),
       handleUnifiedRedo: () => stepHist('redo'),
-      addCadStudioAt: async (worldPos: { x: number; y: number }) => {
-        const res = await (await import('../core/mcpCadDemo')).createStandaloneCadStudio(worldPos);
-        if (!res.ok) sessionRef.current.showToast(res.summary, { tone: 'error' });
-        return res.ok;
-      },
+      addCadStudioAt: async (worldPos: { x: number; y: number }) =>
+        (await loadOps()).addCadStudioAtOp(sessionRef.current, worldPos),
     };
   }, [commitEdges]);
 
+  const [mcpEndpoint, setMcpEndpoint] = useState<string>(() =>
+    desktop
+      ? 'http://127.0.0.1:43127/api/mcp'
+      : typeof window !== 'undefined'
+        ? `${window.location.origin}/api/mcp`
+        : 'http://localhost:3000/api/mcp',
+  );
+
   useEffect(() => {
-    if (desktop) return;
     let dispose: (() => void) | undefined;
     let cancelled = false;
-    void loadOps().then(({ startMcpEventStream }) => {
+    void loadOps().then(async ({ startMcpEventStream }) => {
       if (cancelled) return;
       dispose = startMcpEventStream({
         seenEvents: seenRef.current, getSession: () => sessionRef.current, getEngine: () => engineRef.current,
         getConnections: () => connRef.current, setConnections, getComments: () => pinRef.current, setComments,
-        setConnected: setMcpConnected, onActivity: setMcpActivity,
+        setConnected: setMcpConnected, onActivity: setMcpActivity, onEndpoint: setMcpEndpoint,
       });
     });
     return () => { cancelled = true; dispose?.(); };
   }, [engineRef]);
 
   useEffect(() => {
-    if (desktop || !session.ready) return;
+    if (!session.ready) return;
     const t = setTimeout(() => {
       void loadOps().then(({ pushMcpSyncSnapshot }) => pushMcpSyncSnapshot({
         workspaceId: wsId, workspaceName: session.activeWorkspace.name, folderId,
@@ -297,20 +301,12 @@ export function useMcpBridge(
     if (runningPipeline) return false;
     setRunningPipeline(true);
     try {
-      const res = kind === 'web'
-        ? await (await import('../core/mcpDemoPipeline')).executeLiveMcpPipeline(cameraRef.current)
-        : await (await import('../core/mcpCadDemo')).executeLiveCadPipeline(cameraRef.current);
-      if (!res.ok) { sessionRef.current.showToast(('summary' in res ? res.summary : res.error) || 'MCP call failed', { tone: 'error' }); return false; }
-      return true;
-    } catch (err) {
-      sessionRef.current.showToast(err instanceof Error ? err.message : 'MCP unreachable', { tone: 'error' });
-      return false;
+      return await (await loadOps()).runMcpDemoOp(sessionRef.current, cameraRef.current, kind);
     } finally { setRunningPipeline(false); }
   }, [cameraRef, runningPipeline]);
   const runLiveDemoPipeline = useCallback(() => runMcpDemo('web'), [runMcpDemo]);
   const runLiveCadPipeline = useCallback(() => runMcpDemo('cad'), [runMcpDemo]);
 
-  const mcpEndpoint = typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : 'http://localhost:3000/api/mcp';
   return {
     connections, folderConnections, folderComments, selectedConnectionId, draftPin, pinTargetItemId, selectedHasConnections,
     canUndo: session.history.past.length > 0 || connHist.past.length > 0,

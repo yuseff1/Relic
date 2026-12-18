@@ -93,17 +93,13 @@ export async function executeLiveCadPipeline(
     },
   };
 
-  const res = await fetch('/api/mcp', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = (await res.json()) as {
+  const { callMcpRpc } = await import('./backendTransport');
+  const data = (await callMcpRpc(payload as { jsonrpc: '2.0'; id: string; method: string; params: Record<string, unknown> })) as {
     result?: { content?: Array<{ text?: string }>; isError?: boolean };
     error?: { message?: string };
   };
 
-  if (!res.ok || data.error || data.result?.isError) {
+  if (data.error || data.result?.isError) {
     return {
       ok: false,
       summary: data.error?.message || data.result?.content?.[0]?.text || '3D CAD pipeline failed.',
@@ -141,16 +137,12 @@ export async function createStandaloneCadStudio(
     },
   };
 
-  const res = await fetch('/api/mcp', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = (await res.json()) as {
+  const { callMcpRpc } = await import('./backendTransport');
+  const data = (await callMcpRpc(payload as { jsonrpc: '2.0'; id: string; method: string; params: Record<string, unknown> })) as {
     result?: { content?: Array<{ text?: string }>; isError?: boolean };
     error?: { message?: string };
   };
-  if (!res.ok || data.error || data.result?.isError) {
+  if (data.error || data.result?.isError) {
     return {
       ok: false,
       summary: data.error?.message || data.result?.content?.[0]?.text || 'Could not create 3D CAD studio.',

@@ -395,19 +395,10 @@ export async function executeLiveMcpPipeline(
     },
   };
 
-  const response = await fetch('/api/mcp', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Relic-Agent': 'relic-mcp-studio',
-    },
-    body: JSON.stringify(rpcPayload),
-  });
-
-  if (!response.ok) {
-    return { ok: false, error: `MCP server responded with HTTP ${response.status}` };
-  }
-  const data = (await response.json()) as { error?: { message?: string }; result?: { isError?: boolean } };
+  const { callMcpRpc } = await import('./backendTransport');
+  const data = (await callMcpRpc(
+    rpcPayload as { jsonrpc: '2.0'; id: string; method: string; params: Record<string, unknown> },
+  )) as { error?: { message?: string }; result?: { isError?: boolean } };
   if (data.error) {
     return { ok: false, error: data.error.message || 'MCP JSON-RPC error' };
   }

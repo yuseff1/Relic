@@ -641,25 +641,113 @@ export function startMcpEventStream(opts: {
   setComments: (next: CanvasComment[]) => void;
   setConnected: (connected: boolean) => void;
   onActivity: (updater: (prev: Array<{ id: string; tool: string; agent: string; summary: string; timestamp: number; ok: boolean }>) => Array<{ id: string; tool: string; agent: string; summary: string; timestamp: number; ok: boolean }>) => void;
+  onEndpoint?: (endpoint: string) => void;
 }): () => void {
-  if (typeof window === 'undefined' || typeof EventSource === 'undefined') return () => {};
+  if (typeof window === 'undefined') return () => {};
   let closed = false;
-  let source: EventSource | null = null;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let applyQueue: Promise<void> = Promise.resolve();
   let pendingCount = 0;
   let queuedConnections: CanvasConnection[] | null = null;
   let queuedComments: CanvasComment[] | null = null;
+  let lastSeenSeq = 0;
+
+  const enqueueBatch = (batch: McpCanvasBatchEvent) => {
+    if (!batch?.eventId || opts.seenEvents.has(batch.eventId)) return;
+    opts.seenEvents.add(batch.eventId);
+    if (typeof batch.seq === 'number' && batch.seq > lastSeenSeq) {
+      lastSeenSeq = batch.seq;
+    }
+    if (opts.seenEvents.size > 400) {
+      const oldest = opts.seenEvents.values().next().value;
+      if (oldest) opts.seenEvents.delete(oldest);
+    }
+    pendingCount += 1;
+    applyQueue = applyQueue
+      .then(async () => {
+        if (closed) return;
+        await applyMcpBatchOp({
+          batch,
+          session: opts.getSession(),
+          engine: opts.getEngine(),
+          currentConnections: queuedConnections ?? opts.getConnections(),
+          setConnections: (next) => {
+            queuedConnections = next;
+            opts.setConnections(next);
+          },
+          currentComments: queuedComments ?? opts.getComments(),
+          setComments: (next) => {
+            queuedComments = next;
+            opts.setComments(next);
+          },
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        pendingCount = Math.max(0, pendingCount - 1);
+        if (pendingCount === 0) {
+          queuedConnections = null;
+          queuedComments = null;
+        }
+      });
+    opts.onActivity((prev) =>
+      [
+        {
+          id: batch.eventId,
+          tool: 'mcp',
+          agent: batch.agent || 'agent',
+          summary: batch.summary,
+          timestamp: batch.timestamp || Date.now(),
+          ok: true,
+        },
+        ...prev.filter((entry) => entry.id !== batch.eventId),
+      ].slice(0, 12),
+    );
+  };
+
+  const isDesktop = '__TAURI_INTERNALS__' in window;
+  if (isDesktop) {
+    let disposeDesktop: (() => void) | null = null;
+    void Promise.all([
+      import('../core/desktopMcpWorker'),
+      import('../core/backendTransport'),
+    ]).then(async ([worker, transport]) => {
+      if (closed) return;
+      disposeDesktop = await worker.startDesktopMcpBridge({
+        onBatch: enqueueBatch,
+        onActivity: (entries) => opts.onActivity(() => entries),
+        onConnected: opts.setConnected,
+      });
+      try {
+        const info = await transport.getMcpRuntimeInfo();
+        if (!closed && info.endpoint) opts.onEndpoint?.(info.endpoint);
+      } catch {
+        // fallback endpoint remains active
+      }
+    });
+    return () => {
+      closed = true;
+      disposeDesktop?.();
+    };
+  }
+
+  if (typeof EventSource === 'undefined') return () => {};
+  let source: EventSource | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   const connect = () => {
     if (closed) return;
-    source = new EventSource('/api/mcp/events');
+    const url = lastSeenSeq > 0 ? `/api/mcp/events?sinceSeq=${lastSeenSeq}` : '/api/mcp/events';
+    source = new EventSource(url);
     source.addEventListener('connected', (evt) => {
       opts.setConnected(true);
       try {
         const payload = JSON.parse((evt as MessageEvent).data) as {
+          latestSeq?: number;
           activity?: Array<{ id: string; tool: string; agent: string; summary: string; timestamp: number; ok: boolean }>;
         };
+        if (typeof payload.latestSeq === 'number' && payload.latestSeq > lastSeenSeq) {
+          lastSeenSeq = payload.latestSeq;
+        }
         if (Array.isArray(payload.activity)) {
           const list = payload.activity.slice(0, 12);
           opts.onActivity(() => list);
@@ -671,53 +759,7 @@ export function startMcpEventStream(opts: {
     source.addEventListener('canvas', (evt) => {
       try {
         const batch = JSON.parse((evt as MessageEvent).data) as McpCanvasBatchEvent;
-        if (!batch?.eventId || opts.seenEvents.has(batch.eventId)) return;
-        opts.seenEvents.add(batch.eventId);
-        if (opts.seenEvents.size > 400) {
-          const oldest = opts.seenEvents.values().next().value;
-          if (oldest) opts.seenEvents.delete(oldest);
-        }
-        pendingCount += 1;
-        applyQueue = applyQueue
-          .then(async () => {
-            if (closed) return;
-            await applyMcpBatchOp({
-              batch,
-              session: opts.getSession(),
-              engine: opts.getEngine(),
-              currentConnections: queuedConnections ?? opts.getConnections(),
-              setConnections: (next) => {
-                queuedConnections = next;
-                opts.setConnections(next);
-              },
-              currentComments: queuedComments ?? opts.getComments(),
-              setComments: (next) => {
-                queuedComments = next;
-                opts.setComments(next);
-              },
-            });
-          })
-          .catch(() => {})
-          .finally(() => {
-            pendingCount = Math.max(0, pendingCount - 1);
-            if (pendingCount === 0) {
-              queuedConnections = null;
-              queuedComments = null;
-            }
-          });
-        opts.onActivity((prev) =>
-          [
-            {
-              id: batch.eventId,
-              tool: 'mcp',
-              agent: batch.agent || 'agent',
-              summary: batch.summary,
-              timestamp: batch.timestamp || Date.now(),
-              ok: true,
-            },
-            ...prev.filter((entry) => entry.id !== batch.eventId),
-          ].slice(0, 12),
-        );
+        enqueueBatch(batch);
       } catch {
         // ignore
       }
@@ -739,6 +781,12 @@ export function startMcpEventStream(opts: {
 }
 
 export function pushMcpSyncSnapshot(payload: Record<string, unknown>): void {
+  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+    void import('../core/desktopMcpWorker').then(({ syncDesktopMcpSnapshot }) => {
+      syncDesktopMcpSnapshot(payload);
+    });
+    return;
+  }
   void fetch('/api/mcp/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -824,5 +872,35 @@ export async function stepUnifiedHistoryOp(params: {
   markInternalItemStep();
   if (isUndo) await session.handleUndo();
   else await session.handleRedo();
+}
+
+export async function addCadStudioAtOp(
+  session: LibrarySession,
+  worldPos: { x: number; y: number },
+): Promise<boolean> {
+  const res = await (await import('../core/mcpCadDemo')).createStandaloneCadStudio(worldPos);
+  if (!res.ok) session.showToast(res.summary, { tone: 'error' });
+  return res.ok;
+}
+
+export async function runMcpDemoOp(
+  session: LibrarySession,
+  camera: import('../types/relic').CameraState,
+  kind: 'web' | 'cad',
+): Promise<boolean> {
+  try {
+    const res =
+      kind === 'web'
+        ? await (await import('../core/mcpDemoPipeline')).executeLiveMcpPipeline(camera)
+        : await (await import('../core/mcpCadDemo')).executeLiveCadPipeline(camera);
+    if (!res.ok) {
+      session.showToast(('summary' in res ? res.summary : res.error) || 'MCP call failed', { tone: 'error' });
+      return false;
+    }
+    return true;
+  } catch (err) {
+    session.showToast(err instanceof Error ? err.message : 'MCP unreachable', { tone: 'error' });
+    return false;
+  }
 }
 

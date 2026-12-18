@@ -20,22 +20,18 @@ export async function publishCurrentBoardOp(params: {
     return { ok: false, error: 'Add at least one item to your canvas before publishing.' };
   }
   try {
-    const res = await fetch('/api/boards/publish', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(clean),
-    });
-    const json = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      slug?: string;
-      snapshot?: SharedBoardSnapshot;
-      error?: string;
-    } | null;
-    if (!res.ok || !json?.ok || !json.slug || !json.snapshot) {
-      return { ok: false, error: json?.error || `Failed to publish board (HTTP ${res.status}).` };
+    const { publishBoardViaBackend, getMcpRuntimeInfo } = await import('../core/backendTransport');
+    const result = await publishBoardViaBackend(clean);
+    if (!result.ok) {
+      return { ok: false, error: result.error };
     }
-    const url = buildShareBoardUrl(window.location.origin, json.slug);
-    return { ok: true, slug: json.slug, url, snapshot: json.snapshot };
+    let origin = window.location.origin;
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      const info = await getMcpRuntimeInfo().catch(() => null);
+      if (info?.port) origin = `http://127.0.0.1:${info.port}`;
+    }
+    const url = buildShareBoardUrl(origin, result.slug);
+    return { ok: true, slug: result.slug, url, snapshot: result.snapshot };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Network error publishing board.' };
   }
@@ -43,10 +39,8 @@ export async function publishCurrentBoardOp(params: {
 
 export async function fetchSharedBoardOp(slug: string): Promise<SharedBoardSnapshot | null> {
   try {
-    const res = await fetch(`/api/boards/${encodeURIComponent(slug)}`, { cache: 'no-store' });
-    if (!res.ok) return null;
-    const json = (await res.json().catch(() => null)) as { ok?: boolean; board?: SharedBoardSnapshot } | null;
-    return json?.ok && json.board ? json.board : null;
+    const { loadBoardViaBackend } = await import('../core/backendTransport');
+    return await loadBoardViaBackend(slug);
   } catch {
     return null;
   }

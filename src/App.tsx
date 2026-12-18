@@ -394,18 +394,15 @@ export function App() {
           onCaptureTypography={capture.handleCaptureTypography}
           onExportLibrary={() => void session.handleExportLibrary()}
           onImportLibrary={(file) => void session.handleImportLibrary(file)}
-          mcp={
-            desktop
-              ? undefined
-              : {
-                  endpoint: mcp.mcpEndpoint,
-                  connected: mcp.mcpConnected,
-                  activity: mcp.mcpActivity,
-                  runningPipeline: mcp.runningPipeline,
-                  onRunPipeline: mcp.runLiveDemoPipeline,
-                  onRunCadPipeline: mcp.runLiveCadPipeline,
-                }
-          }
+          mcp={{
+            endpoint: mcp.mcpEndpoint,
+            connected: mcp.mcpConnected,
+            activity: mcp.mcpActivity,
+            runningPipeline: mcp.runningPipeline,
+            onRunPipeline: mcp.runLiveDemoPipeline,
+            onRunCadPipeline: mcp.runLiveCadPipeline,
+            onUndoAgent: mcp.canUndo ? () => void mcp.handleUnifiedUndo() : undefined,
+          }}
           share={share.shareProps}
         />
       </Suspense>
@@ -440,7 +437,7 @@ export function App() {
           onConfirmCloudConsent={creative.confirmCloudConsent}
           onCancelCloudConsent={creative.cancelCloudConsent}
           selectedItems={session.selectedItems}
-          allowFetchPreview={!desktop}
+          allowFetchPreview
           onAnticipatedAction={handleAnticipatedAction}
         />
       </Suspense>
@@ -459,7 +456,7 @@ export function App() {
             onExtractVideoFrame={(item) => void capture.handleQuickExtractFromSelection(item)}
             onExtractShotStrip={(item) => void capture.runStudioAction({ kind: 'extract-shot-strip', item, onConnect: mcp.connectTwoItems })}
             onExtractPalette={(item) => void capture.runStudioAction({ kind: 'extract-palette', item, onConnect: mcp.connectTwoItems })}
-            onFetchPreview={desktop ? undefined : (item) => void capture.handleFetchPreview(item)}
+            onFetchPreview={(item) => void capture.handleFetchPreview(item)}
             onFindSimilar={(itemId) => void capture.runStudioAction({ kind: 'find-similar', itemId, connections: mcp.folderConnections })}
             onCreateFrame={() => void capture.runStudioAction({ kind: 'frame-selection' })}
             onAlignSelection={(mode) => void capture.runStudioAction({ kind: 'align', mode })}
@@ -493,7 +490,7 @@ export function App() {
             onExtractFrame={(parent, blob, sec, w, h) => void capture.handleExtractFrame(parent, blob, sec, w, h)}
             onExtractShotStrip={(parent) => capture.runStudioAction({ kind: 'extract-shot-strip', item: parent, onConnect: mcp.connectTwoItems })}
             onExtractPalette={(src) => capture.runStudioAction({ kind: 'extract-palette', item: src, onConnect: mcp.connectTwoItems })}
-            onFetchPreview={desktop ? undefined : capture.handleFetchPreview}
+            onFetchPreview={capture.handleFetchPreview}
             onFocusItem={(id) => { session.focusReference(id); session.setInspectedId(id); }}
             creative={{
               tasteLedger: creative.tasteLedger,
@@ -547,7 +544,7 @@ export function App() {
             onDuplicateSelected={session.handleDuplicateSelected}
             onDeleteSelected={() => session.handleDeleteIds(session.selectedIds)}
             onAddNoteAt={(worldPos) => capture.handleCaptureNote('Untitled note', '', worldPos)}
-            onAddCadAt={desktop ? undefined : (worldPos) => void mcp.addCadStudioAt(worldPos)}
+            onAddCadAt={(worldPos) => void mcp.addCadStudioAt(worldPos)}
             onOpenCapture={() => setCaptureOpen(true)}
             onSelectAll={() => { mcp.setSelectedConnectionId(null); session.setSelectedIds(session.items.map((it) => it.id)); }}
             onFitAll={() => engineRef.current?.fitItems(session.items, session.inspectedId ? 420 : 0, true)}

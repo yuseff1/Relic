@@ -84,6 +84,7 @@ interface CornerControlsProps {
     runningPipeline: boolean;
     onRunPipeline: () => Promise<boolean>;
     onRunCadPipeline?: () => Promise<boolean>;
+    onUndoAgent?: () => void;
   };
   share?: {
     defaultTitle: string;
@@ -769,6 +770,7 @@ export function CornerControls({
                 runningPipeline={mcp.runningPipeline}
                 onRunPipeline={mcp.onRunPipeline}
                 onRunCadPipeline={mcp.onRunCadPipeline}
+                onUndoAgent={mcp.onUndoAgent}
                 onClose={() => {
                   setMcpOpen(false);
                   const btn = shortcutsTriggerWrapRef.current?.querySelector<HTMLButtonElement>(

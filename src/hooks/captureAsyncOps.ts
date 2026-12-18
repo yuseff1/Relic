@@ -57,30 +57,11 @@ export async function fetchPreviewOp(
   const recordHistory = opts?.recordHistory ?? true;
 
   try {
-    const res = await fetch('/api/capture-url', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: canonicalUrl }),
-    });
+    const { fetchCaptureUrl } = await import('../core/backendTransport');
+    const fetched = await fetchCaptureUrl(canonicalUrl);
 
-    if (!res.ok) {
-      if (!silent) showToast(`Could not fetch preview from ${domain}.`, { tone: 'error' });
-      return;
-    }
-
-    const resolution = res.headers.get('x-relic-resolution');
-    const decodeHeader = (name: string): string | undefined => {
-      const val = res.headers.get(name);
-      if (!val) return undefined;
-      try {
-        return decodeURIComponent(val);
-      } catch {
-        return val;
-      }
-    };
-
-    if (resolution === 'image' || resolution === 'webpage-preview') {
-      const blob = await res.blob();
+    if (fetched.resolution === 'image' || fetched.resolution === 'webpage-preview') {
+      const blob = fetched.blob;
       if (!blob || blob.size === 0) {
         if (!silent) showToast(`No preview image returned from ${domain}.`);
         return;
@@ -98,7 +79,7 @@ export async function fetchPreviewOp(
       if (!current) return;
 
       const assetId = makeId('asset');
-      const mimeType = blob.type || res.headers.get('content-type')?.split(';')[0] || 'image/png';
+      const mimeType = fetched.mimeType || blob.type || 'image/png';
       const now = Date.now();
 
       sessionAssetsRef.current.set(assetId, blob);
@@ -129,13 +110,13 @@ export async function fetchPreviewOp(
         return;
       }
 
-      const isDirectImage = resolution === 'image';
-      const fetchedTitle = decodeHeader('x-relic-title');
-      const fetchedDesc = decodeHeader('x-relic-description');
-      const fetchedSiteName = decodeHeader('x-relic-site-name');
-      const fetchedAuthor = decodeHeader('x-relic-author');
-      const fetchedThemeColor = decodeHeader('x-relic-theme-color');
-      const finalUrl = decodeHeader('x-relic-final-url') || canonicalUrl;
+      const isDirectImage = fetched.resolution === 'image';
+      const fetchedTitle = fetched.title;
+      const fetchedDesc = fetched.description;
+      const fetchedSiteName = fetched.siteName;
+      const fetchedAuthor = fetched.author;
+      const fetchedThemeColor = fetched.themeColor;
+      const finalUrl = fetched.finalUrl || canonicalUrl;
       const mergedHexes = Array.from(
         new Set([
           ...(fetchedThemeColor ? [normalizeHex(fetchedThemeColor)].filter((x): x is string => Boolean(x)) : []),
@@ -205,57 +186,47 @@ export async function fetchPreviewOp(
       return;
     }
 
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (contentType.includes('application/json')) {
-      const meta = (await res.json()) as {
-        title?: string;
-        description?: string;
-        siteName?: string;
-        author?: string;
-        themeColor?: string;
-      };
-      if (activeWorkspaceRef.current.id !== workspaceId || activeFolderIdRef.current !== folderId) return;
-      if (!meta.title && !meta.description && !meta.themeColor) {
-        if (!silent) showToast(`No preview image found on ${domain}.`);
-        return;
-      }
-      const themeHex = meta.themeColor ? normalizeHex(meta.themeColor) : null;
-      const updatedList = itemsRef.current.map((it): ReferenceItem => {
-        if (it.id !== item.id) return it;
-        return {
-          ...it,
-          title: meta.title || it.title,
-          subtitle: meta.description || it.subtitle,
-          paletteHexes: themeHex
-            ? Array.from(new Set([themeHex, ...(it.paletteHexes ?? [])])).slice(0, 6)
-            : it.paletteHexes,
-          provenance: {
-            ...it.provenance,
-            author: meta.author || it.provenance.author,
-            platform: meta.siteName || it.provenance.platform,
-          },
-          article:
-            it.kind === 'article'
-              ? {
-                  publication:
-                    meta.siteName ||
-                    it.article?.publication ||
-                    it.provenance.platform ||
-                    it.provenance.domain ||
-                    'Web',
-                  excerpt:
-                    meta.description || it.article?.excerpt || it.provenance.sourceUrl || '',
-                }
-              : it.article,
-          updatedAt: Date.now(),
-        };
-      });
-      await commitMutation('Update link metadata', updatedList, {
-        recordHistory,
-        confirmToast: silent ? undefined : `Updated details from ${domain}`,
-        allowUndoToast: recordHistory,
-      });
+    if (activeWorkspaceRef.current.id !== workspaceId || activeFolderIdRef.current !== folderId) return;
+    if (!fetched.title && !fetched.description && !fetched.themeColor) {
+      if (!silent) showToast(`No preview image found on ${domain}.`);
+      return;
     }
+    const themeHex = fetched.themeColor ? normalizeHex(fetched.themeColor) : null;
+    const updatedList = itemsRef.current.map((it): ReferenceItem => {
+      if (it.id !== item.id) return it;
+      return {
+        ...it,
+        title: fetched.title || it.title,
+        subtitle: fetched.description || it.subtitle,
+        paletteHexes: themeHex
+          ? Array.from(new Set([themeHex, ...(it.paletteHexes ?? [])])).slice(0, 6)
+          : it.paletteHexes,
+        provenance: {
+          ...it.provenance,
+          author: fetched.author || it.provenance.author,
+          platform: fetched.siteName || it.provenance.platform,
+        },
+        article:
+          it.kind === 'article'
+            ? {
+                publication:
+                  fetched.siteName ||
+                  it.article?.publication ||
+                  it.provenance.platform ||
+                  it.provenance.domain ||
+                  'Web',
+                excerpt:
+                  fetched.description || it.article?.excerpt || it.provenance.sourceUrl || '',
+              }
+            : it.article,
+        updatedAt: Date.now(),
+      };
+    });
+    await commitMutation('Update link metadata', updatedList, {
+      recordHistory,
+      confirmToast: silent ? undefined : `Updated details from ${domain}`,
+      allowUndoToast: recordHistory,
+    });
   } catch {
     if (!silent) showToast(`Could not reach ${domain} while offline or blocked.`, { tone: 'error' });
   }
